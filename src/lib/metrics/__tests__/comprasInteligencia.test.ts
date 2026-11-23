@@ -19,7 +19,9 @@ import {
 const classificacaoFindMany = vi.fn();
 const saleGroupBy = vi.fn();
 const returnGroupBy = vi.fn();
+const saleFindMany = vi.fn();
 const stockSnapshotGroupBy = vi.fn();
+const stockSnapshotFindMany = vi.fn();
 const productionOrderGroupBy = vi.fn();
 const classificacaoFindUnique = vi.fn();
 const classificacaoUpsert = vi.fn();
@@ -33,12 +35,12 @@ vi.mock("@/lib/prisma", () => ({
       upsert: (...a: unknown[]) => classificacaoUpsert(...a),
     },
     classificacaoProdutoHistorico: { createMany: (...a: unknown[]) => classificacaoHistoricoCreateMany(...a) },
-    sale: { groupBy: (...a: unknown[]) => saleGroupBy(...a) },
+    sale: { groupBy: (...a: unknown[]) => saleGroupBy(...a), findMany: (...a: unknown[]) => saleFindMany(...a) },
     // Líquida de devolução (achado 1, auditoria 2026-11-26) — default [] em todo teste que não
     // configura devolução explicitamente, pra manter o comportamento antigo (sem devolução = sem
     // mudança no número bruto já esperado pelos cenários existentes).
     return: { groupBy: (...a: unknown[]) => returnGroupBy(...a) },
-    stockSnapshot: { groupBy: (...a: unknown[]) => stockSnapshotGroupBy(...a) },
+    stockSnapshot: { groupBy: (...a: unknown[]) => stockSnapshotGroupBy(...a), findMany: (...a: unknown[]) => stockSnapshotFindMany(...a) },
     productionOrder: { groupBy: (...a: unknown[]) => productionOrderGroupBy(...a) },
   },
 }));
@@ -221,12 +223,23 @@ describe("calcularSugestaoDrop", () => {
 describe("getRecomendacoesDrop (ciclo ativo)", () => {
   const COD = "DROP-CICLO-1";
 
+  const PRODUTO = "Jaqueta Drop Inverno";
+  const COR = "Preta";
+
   beforeEach(() => {
     classificacaoFindMany.mockReset();
     saleGroupBy.mockReset();
     returnGroupBy.mockReset().mockResolvedValue([]); // sem devolução em nenhum cenário deste describe
+    saleFindMany.mockReset();
     stockSnapshotGroupBy.mockReset();
+    stockSnapshotFindMany.mockReset();
     productionOrderGroupBy.mockReset();
+
+    // getRecomendacoesDrop expande cada linha de ClassificacaoProduto (produto+cor) pros cods
+    // reais via Sale/StockSnapshot (ver expandirClassificacoesParaCods/resolverCodsPorProdutoCor
+    // em compras-inteligencia.ts) — aqui só existe 1 cod real pra esse produto+cor.
+    saleFindMany.mockResolvedValue([{ cod: COD, produto: PRODUTO, cor: COR }]);
+    stockSnapshotFindMany.mockResolvedValue([{ cod: COD, produto: PRODUTO, cor: COR }]);
 
     // Venda consistente em todos os cenários: 10 un/dia (560 un em 56 dias, histórico desde 60
     // dias atrás) — suficiente pra, combinado com estoque baixo e janela futura, gerar faltante
@@ -252,8 +265,8 @@ describe("getRecomendacoesDrop (ciclo ativo)", () => {
   function mockClassificado(over: { statusComercial: StatusComercialProduto; dataEncerramentoPrevista: Date | null }) {
     classificacaoFindMany.mockResolvedValue([
       {
-        cod: COD,
-        produto: "Jaqueta Drop Inverno",
+        produto: PRODUTO,
+        cor: COR,
         colecao: "Inverno26",
         grupo: "Jaquetas",
         possibilidadeReposicao: PossibilidadeReposicao.SIM,
