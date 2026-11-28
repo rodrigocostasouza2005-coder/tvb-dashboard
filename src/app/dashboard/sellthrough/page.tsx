@@ -50,10 +50,21 @@ export default async function SellthroughPage({
     getTabelasPreco(allowedTabelasPreco),
   ]);
 
-  const totalProduzido = detalheRows.reduce((s, r) => s + r.produzido, 0);
-  const totalSaida = detalheRows.reduce((s, r) => s + r.saida, 0);
-  const totalVendido = detalheRows.reduce((s, r) => s + r.vendido, 0);
-  const totalBrinde = detalheRows.reduce((s, r) => s + r.brinde, 0);
+  // Achado em auditoria (2026-11-28): os 4 cards abaixo são rotulados "geral" (catálogo inteiro,
+  // respeitando só os filtros base da FilterBar), mas até aqui somavam `detalheRows` — que fica
+  // ESCOPADO pra 1 coleção só assim que o usuário usa o drill-down "Detalhe por produto" mais
+  // abaixo (colecaoParam). Resultado real: escolher uma coleção no drill-down fazia "Sell-through
+  // geral"/"Produzido"/"Vendas"/"Brindes" encolherem silenciosamente pra refletir só aquela
+  // coleção, sem nenhum indício visual de que o número deixou de ser "geral" — o drill-down (uma
+  // seção abaixo, sem relação visual com os cards) passou a determinar o que os cards do TOPO
+  // mostram. Corrigido pra sempre derivar de `colecaoRows` (getSellthroughByColecao, nunca
+  // filtrado por colecaoDetalhe) — os 4 cards agora são de verdade o catálogo inteiro, sempre;
+  // `detalheRows` continua usado só no gráfico/tabela de detalhe abaixo, onde o escopo por
+  // coleção É o comportamento pretendido.
+  const totalProduzido = colecaoRows.reduce((s, r) => s + r.produzido, 0);
+  const totalSaida = colecaoRows.reduce((s, r) => s + r.saida, 0);
+  const totalVendido = colecaoRows.reduce((s, r) => s + r.vendido, 0);
+  const totalBrinde = colecaoRows.reduce((s, r) => s + r.brinde, 0);
   const stGeral = totalProduzido > 0 ? (totalSaida / totalProduzido) * 100 : null;
 
   return (

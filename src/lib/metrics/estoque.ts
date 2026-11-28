@@ -344,11 +344,18 @@ async function getStockVsSalesUncached(filters: DashboardFilters, dimension: Dim
   const allTimeFilters: DashboardFilters = { ...filters, from: new Date(0), to: new Date() };
   const empresaToda: DashboardFilters = { ...allTimeFilters, storeIds: undefined, tabelasPreco: undefined };
 
-  const [sales, salesAllTime, stockRaw, salesEmpresaToda, stockEmpresaTodaRaw, producedByKey, produtoMarca] = await Promise.all([
+  const [sales, salesAllTime, stockRaw, salesEmpresaToda, returnsEmpresaToda, stockEmpresaTodaRaw, producedByKey, produtoMarca] = await Promise.all([
     getSalesByDimension(filters, dimension),
     getSalesByDimension(allTimeFilters, dimension),
     latestStockSnapshots(filters),
     getSalesByDimension(empresaToda, dimension),
+    // Achado em auditoria (2026-11-28, mesma classe de bug já corrigida em Resumo do
+    // Dia/Lâmina Mensal/Clientes/Mapa de Compras/Distribuição/Avaliação Retrospectiva/Estoque
+    // Mínimo Manual): resolveSellThrough recebia "vendido" BRUTO (soldEmpresaTodaByKey, sem
+    // desconto de devolução) — único lugar do sell-through "empresa inteira" que ainda não
+    // tinha esse fix. getReturnsByDimension já usa returnWhere (mesma convenção de saleWhere,
+    // core.ts), reaproveitado aqui pela mesma dimensão/janela "empresa toda".
+    getReturnsByDimension(empresaToda, dimension),
     latestStockSnapshots(empresaToda),
     getProductionByDimension(filters, dimension),
     // getProdutoMarcaMap/filtrarStockPorMarca: ver comentário completo em
@@ -362,7 +369,13 @@ async function getStockVsSalesUncached(filters: DashboardFilters, dimension: Dim
   const stock = filtrarStockPorMarca(stockRaw, filters.marcas, produtoMarca);
   const stockEmpresaToda = filtrarStockPorMarca(stockEmpresaTodaRaw, empresaToda.marcas, produtoMarca);
   const soldAllTimeByKey = new Map(salesAllTime.map((s) => [s.key, s.unitsSold]));
-  const soldEmpresaTodaByKey = new Map(salesEmpresaToda.map((s) => [s.key, s.unitsSold]));
+  const returnedEmpresaTodaByKey = new Map(returnsEmpresaToda.map((r) => [r.key, r.unitsReturned]));
+  // Líquido de devolução (Math.max(0, ...) — mesmo padrão de netByReturns/core.ts — porque uma
+  // devolução de venda fora da janela "empresa toda" nunca deveria existir aqui, mas o guard
+  // custa nada e evita um negativo teórico se algum dado antigo tiver storeId divergente).
+  const soldEmpresaTodaByKey = new Map(
+    salesEmpresaToda.map((s) => [s.key, Math.max(0, s.unitsSold - (returnedEmpresaTodaByKey.get(s.key) ?? 0))])
+  );
 
   const stockByKey = new Map<string, number>();
   for (const s of stock) {
@@ -818,7 +831,7 @@ export async function getStockAging(
   // ver comentário lá) — soma vendido/estoque por SKU (cod) em TODAS as lojas, ignorando o
   // storeId da linha. "Estoque disponível" continua sendo o da loja específica (isso sim é por
   // loja de propósito, é a coluna que mostra o que tem parado ali).
-  const [saleAgg, saleAggEmpresaToda, stockEmpresaToda, producedAgg, stores] = await Promise.all([
+  const [saleAgg, saleAggEmpresaToda, returnAggEmpresaToda, stockEmpresaToda, producedAgg, stores] = await Promise.all([
     prisma.sale.groupBy({
       by: ["storeId", "cod"],
       where: {
@@ -843,6 +856,15 @@ export async function getStockAging(
       },
       _sum: { quantidade: true },
     }),
+    // Achado em auditoria (2026-11-28, mesma classe de bug já corrigida em Resumo do
+    // Dia/Lâmina Mensal/Clientes/Mapa de Compras/Distribuição/Avaliação Retrospectiva/Estoque
+    // Mínimo Manual): vendidoEmpresaTodaByCod (abaixo) alimentava resolveSellThrough com venda
+    // BRUTA — único lugar do sell-through "empresa inteira" que ainda não descontava devolução.
+    prisma.return.groupBy({
+      by: ["cod"],
+      where: { status: { not: "Cancelada" }, cod: { in: cods } },
+      _sum: { quantidade: true },
+    }),
     latestStockSnapshots({ grupoIn: filters.grupoIn }),
     prisma.productionOrder.groupBy({ by: ["cod"], where: { cod: { in: cods } }, _sum: { quantidade: true } }),
     prisma.store.findMany({ where: { id: { in: storeIds } } }),
@@ -850,7 +872,11 @@ export async function getStockAging(
 
   const storeName = new Map(stores.map((s) => [s.id, s.name]));
   const saleByKey = new Map(saleAgg.map((s) => [`${s.storeId}::${s.cod}`, s]));
-  const vendidoEmpresaTodaByCod = new Map(saleAggEmpresaToda.map((s) => [s.cod, s._sum.quantidade ?? 0]));
+  const devolvidoEmpresaTodaByCod = new Map(returnAggEmpresaToda.map((r) => [r.cod, r._sum.quantidade ?? 0]));
+  // Líquido de devolução (Math.max(0, ...), mesmo padrão de getStockVsSales acima).
+  const vendidoEmpresaTodaByCod = new Map(
+    saleAggEmpresaToda.map((s) => [s.cod, Math.max(0, (s._sum.quantidade ?? 0) - (devolvidoEmpresaTodaByCod.get(s.cod) ?? 0))])
+  );
   const produzidoByCod = new Map(producedAgg.map((p) => [p.cod, p._sum.quantidade ?? 0]));
   const estoqueEmpresaTodaByCod = new Map<string, number>();
   for (const s of stockEmpresaToda) {
