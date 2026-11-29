@@ -70,11 +70,30 @@ async function colunaExiste(tabela: string, coluna: string): Promise<boolean> {
   return rows[0]?.exists ?? false;
 }
 
+// Host do Neon production (ver CLAUDE.md, "Ambiente de banco de dados") — trava de segurança
+// INDEPENDENTE de qualquer workflow/CI que chame este script com --apply: incidente real de
+// 2026-11-24/25 (dry-run disparado via GitHub Actions aplicou de verdade contra produção,
+// perdendo cor/produtoCor de 6 linhas, recuperado via Neon point-in-time restore) mostrou que
+// confiar só num input de workflow não é suficiente — quem roda --apply contra este host precisa
+// de uma segunda confirmação explícita e específica, que nunca é passada por acidente.
+const PRODUCTION_HOST_HINT = "ep-green-dew-axlg84qg";
+const CONFIRMACAO_PRODUCAO = "sim-aplicar-raise-grao-classificacao-em-producao";
+
 async function main() {
   const aplicar = process.argv.includes("--apply");
   const host = new URL(process.env.DATABASE_URL ?? "").hostname;
   console.log(`Host: ${host}`);
   console.log(`Modo: ${aplicar ? "APLICAR (vai escrever no banco)" : "DRY RUN (só leitura)"}`);
+
+  if (aplicar && host.includes(PRODUCTION_HOST_HINT) && process.env.CONFIRMAR_APPLY_PRODUCAO !== CONFIRMACAO_PRODUCAO) {
+    console.error(
+      `\nABORTADO: --apply contra o host de PRODUÇÃO (${host}) exige a variável de ambiente ` +
+      `CONFIRMAR_APPLY_PRODUCAO="${CONFIRMACAO_PRODUCAO}" — nunca aplica em produção só porque ` +
+      `alguém passou --apply (foi exatamente assim que o incidente de 2026-11-24/25 aconteceu).`
+    );
+    process.exitCode = 1;
+    return;
+  }
 
   const temCod = await colunaExiste("ClassificacaoProduto", "cod");
   if (!temCod) {
