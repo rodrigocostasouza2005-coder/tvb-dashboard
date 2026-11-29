@@ -140,7 +140,17 @@ export function SyncStatusIndicator({
   const [syncing, setSyncing] = useState(false);
   const lastSyncAtRef = useRef(initialLastSyncAt);
   const [detalhado, setDetalhado] = useState<SyncStatusDetalhado | null>(initialDetalhado ?? null);
-  const [agora, setAgora] = useState(() => new Date());
+  // Achado em produção real (2026-11-28, auditoria geral pós-migração de conta): `useState(() =>
+  // new Date())` executa tanto no render do servidor quanto no 1º render do cliente — 2 instantes
+  // reais DIFERENTES (por mínimo que seja o gap). formatIdade arredonda pra minuto, então sempre
+  // que esse gap cruza uma fronteira de minuto (raro em localhost, de latência ~0, mas comum em
+  // produção com latência de rede real), o texto "há Xmin" do servidor diverge do cliente —
+  // "React error #418" (hydration mismatch), reproduzido em TODA página do dashboard (este
+  // componente está no layout global) só contra a URL real de produção, nunca em localhost.
+  // Corrigido com o padrão canônico: `agora` nasce null (idêntico nos dois lados, sem relógio
+  // nenhum lido durante o render) e só vira um Date de verdade dentro do useEffect abaixo —
+  // useEffect nunca roda durante SSR, então não há como o servidor "adivinhar" esse valor.
+  const [agora, setAgora] = useState<Date | null>(null);
   const [aberto, setAberto] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
@@ -258,7 +268,7 @@ export function SyncStatusIndicator({
         ) : (
           <span>
             Atualizado: {formatHora(lastSyncAt)}
-            {lastSyncAt && <span className="text-[var(--text-muted)]"> ({formatIdade(lastSyncAt, agora)})</span>}
+            {lastSyncAt && agora && <span className="text-[var(--text-muted)]"> ({formatIdade(lastSyncAt, agora)})</span>}
           </span>
         )}
       </button>
@@ -283,7 +293,7 @@ export function SyncStatusIndicator({
                     </div>
                     <div className="flex items-center justify-between gap-2 text-[var(--text-muted)]">
                       <span>
-                        {formatIdade(f.ultimaAtualizacaoReal, agora)}
+                        {formatIdade(f.ultimaAtualizacaoReal, agora ?? new Date())}
                         {f.ultimaAtualizacaoReal && ` · ${formatHora(f.ultimaAtualizacaoReal)}`}
                       </span>
                       <span>
