@@ -457,8 +457,8 @@ describe("resolverTipoCompraEfetivo (fonte única de identidade Best Seller)", (
 // cadastrado substituindo por null.
 describe("upsertClassificacaoProduto — nunca apaga dataLancamento real com null do form vazio", () => {
   const baseInput: ClassificacaoInput = {
-    cod: "COD-1",
     produto: "Camisa Polo",
+    cor: "Azul",
     grupo: "Polos",
     colecao: null,
     tipoCompra: TipoCompraProduto.BEST_SELLER,
@@ -477,7 +477,7 @@ describe("upsertClassificacaoProduto — nunca apaga dataLancamento real com nul
   it("reclassificação (produto já existia) com dataLancamento vazio no form PRESERVA a data real já cadastrada", async () => {
     const dataReal = new Date("2026-01-10T00:00:00.000Z");
     classificacaoFindUnique.mockResolvedValue({
-      cod: "COD-1", produto: "Camisa Polo", grupo: "Polos", colecao: null,
+      produto: "Camisa Polo", cor: "Azul", produtoCor: "Camisa Polo::Azul", grupo: "Polos", colecao: null,
       tipoCompra: TipoCompraProduto.DROP, statusComercial: StatusComercialProduto.ATIVO,
       possibilidadeReposicao: PossibilidadeReposicao.SIM,
       dataLancamento: dataReal, dataEncerramentoPrevista: null, orcamentoDrop: null, observacoes: null,
@@ -496,7 +496,7 @@ describe("upsertClassificacaoProduto — nunca apaga dataLancamento real com nul
     const dataAntiga = new Date("2026-01-10T00:00:00.000Z");
     const dataNova = new Date("2026-02-20T00:00:00.000Z");
     classificacaoFindUnique.mockResolvedValue({
-      cod: "COD-1", produto: "Camisa Polo", grupo: "Polos", colecao: null,
+      produto: "Camisa Polo", cor: "Azul", produtoCor: "Camisa Polo::Azul", grupo: "Polos", colecao: null,
       tipoCompra: TipoCompraProduto.DROP, statusComercial: StatusComercialProduto.ATIVO,
       possibilidadeReposicao: PossibilidadeReposicao.SIM,
       dataLancamento: dataAntiga, dataEncerramentoPrevista: null, orcamentoDrop: null, observacoes: null,

@@ -146,8 +146,8 @@ describe("upsertClassificacaoProduto", () => {
     const { upsertClassificacaoProduto } = await import("../compras-inteligencia");
     await expect(
       upsertClassificacaoProduto({
-        cod: "COD-NOVO-SEM-DATA",
         produto: "Camiseta Nova",
+        cor: "Preta",
         grupo: "Camisetas",
         tipoCompra: TipoCompraProduto.BEST_SELLER,
         statusComercial: StatusComercialProduto.ATIVO,
@@ -164,8 +164,9 @@ describe("upsertClassificacaoProduto", () => {
   it("reclassificar cod que JÁ existe (sem dataLancamento, nem antes nem agora) continua permitido", async () => {
     classificacaoFindUnique.mockResolvedValue({
       id: "cls-1",
-      cod: "COD-1",
       produto: "Camiseta X",
+      cor: "Azul",
+      produtoCor: "Camiseta X::Azul",
       grupo: "Camisetas",
       colecao: null,
       tipoCompra: TipoCompraProduto.DROP,
@@ -176,12 +177,12 @@ describe("upsertClassificacaoProduto", () => {
       orcamentoDrop: null,
       observacoes: null,
     });
-    classificacaoUpsert.mockResolvedValue({ id: "cls-1", cod: "COD-1" });
+    classificacaoUpsert.mockResolvedValue({ id: "cls-1", produtoCor: "Camiseta X::Azul" });
 
     const { upsertClassificacaoProduto } = await import("../compras-inteligencia");
     await upsertClassificacaoProduto({
-      cod: "COD-1",
       produto: "Camiseta X",
+      cor: "Azul",
       grupo: "Camisetas",
       tipoCompra: TipoCompraProduto.BEST_SELLER,
       statusComercial: StatusComercialProduto.ATIVO,
@@ -237,6 +238,7 @@ describe("upsertClassificacaoProduto", () => {
       tipoCompra: TipoCompraProduto.BEST_SELLER,
       statusComercial: StatusComercialProduto.ATIVO,
       possibilidadeReposicao: PossibilidadeReposicao.SIM,
+      dataLancamento: new Date("2026-11-19"),
     });
     await upsertClassificacaoProduto({
       produto: "Camisa Polo",
@@ -245,6 +247,7 @@ describe("upsertClassificacaoProduto", () => {
       tipoCompra: TipoCompraProduto.DROP,
       statusComercial: StatusComercialProduto.ATIVO,
       possibilidadeReposicao: PossibilidadeReposicao.A_CONFIRMAR,
+      dataLancamento: new Date("2026-11-19"),
     });
 
     expect(classificacaoUpsert).toHaveBeenCalledTimes(2);
