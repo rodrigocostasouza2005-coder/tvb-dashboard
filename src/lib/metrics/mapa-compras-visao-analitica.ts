@@ -43,6 +43,7 @@ export type LinhaGradeTamanho = {
 
 export type VisaoAnaliticaFiltro = {
   grupoIn?: string[];
+  colecaoIn?: string[];
   produto?: string;
   bestSeller?: "todos" | "bs" | "nbs";
   storeIds?: string[]; // já resolvidos (ver getPosicoesEstoque) — não aceita posicaoId composto aqui
@@ -76,6 +77,7 @@ export async function getVisaoAnaliticaMapaCompras(filtro: VisaoAnaliticaFiltro 
   const stockWhere = {
     ...(filtro.storeIds ? { storeId: { in: filtro.storeIds } } : {}),
     ...(filtro.grupoIn ? { grupo: { in: filtro.grupoIn } } : {}),
+    ...(filtro.colecaoIn ? { colecao: { in: filtro.colecaoIn } } : {}),
     ...(filtro.produto ? { produto: filtro.produto } : {}),
     ...(filtro.tamanho ? { tamanho: filtro.tamanho } : {}),
   };

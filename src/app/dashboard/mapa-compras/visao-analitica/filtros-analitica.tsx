@@ -5,6 +5,7 @@ const PERIODO_OPCOES = [30, 60, 90, 180];
 
 export type FiltrosAnaliticaValue = {
   grupo: string; // "" = todos
+  colecao: string; // "" = todas
   bestSeller: "todos" | "bs" | "nbs";
   posicaoId: string; // "" = consolidado
   tamanho: string; // "" = todos
@@ -19,6 +20,7 @@ export function FiltrosAnalitica({
   basePath,
   abaAtiva,
   grupos,
+  colecoes,
   posicoes,
   tamanhos,
   value,
@@ -26,6 +28,7 @@ export function FiltrosAnalitica({
   basePath: string;
   abaAtiva: string;
   grupos: string[];
+  colecoes: string[];
   posicoes: PosicaoEstoque[];
   tamanhos: string[];
   value: FiltrosAnaliticaValue;
@@ -40,6 +43,18 @@ export function FiltrosAnalitica({
           {grupos.map((g) => (
             <option key={g} value={g}>
               {g}
+            </option>
+          ))}
+        </select>
+      </label>
+
+      <label className="flex flex-col gap-1">
+        <span className="text-[11px] font-medium text-[var(--text-muted)]">Coleção</span>
+        <select name="colecao" defaultValue={value.colecao} className="rounded-md border border-[var(--border)] bg-[var(--page-plane)] px-2 py-1.5 text-xs text-[var(--text-primary)]">
+          <option value="">Todas as coleções</option>
+          {colecoes.map((c) => (
+            <option key={c} value={c}>
+              {c}
             </option>
           ))}
         </select>

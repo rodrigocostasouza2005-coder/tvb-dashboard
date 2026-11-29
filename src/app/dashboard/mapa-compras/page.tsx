@@ -126,6 +126,7 @@ export default async function MapaComprasPage({ searchParams }: { searchParams: 
     aba === "analitica"
       ? await getVisaoAnaliticaMapaCompras({
           grupoIn: grupoIn && grupoIn.length > 0 ? grupoIn : undefined,
+          colecaoIn: colecaoIn && colecaoIn.length > 0 ? colecaoIn : undefined,
           bestSeller: bestSellerFiltro,
           storeIds: posicaoSelecionada?.storeIds,
           tamanho: tamanhoFiltro || undefined,
@@ -194,9 +195,17 @@ export default async function MapaComprasPage({ searchParams }: { searchParams: 
             basePath={BASE_PATH}
             abaAtiva={aba}
             grupos={distinctGrupos}
+            colecoes={filtroOpcoes.colecoes}
             posicoes={todasPosicoes}
             tamanhos={distinctTamanhos}
-            value={{ grupo: grupoFiltro[0] ?? "", bestSeller: bestSellerFiltro, posicaoId: posicaoFiltro, tamanho: tamanhoFiltro, periodoDias }}
+            value={{
+              grupo: grupoFiltro[0] ?? "",
+              colecao: colecaoFiltro[0] ?? "",
+              bestSeller: bestSellerFiltro,
+              posicaoId: posicaoFiltro,
+              tamanho: tamanhoFiltro,
+              periodoDias,
+            }}
           />
           <VisaoAnaliticaView
             resultado={visaoAnalitica}
