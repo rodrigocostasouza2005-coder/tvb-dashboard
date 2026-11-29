@@ -14,7 +14,7 @@ const STATUS_COMERCIAL_LABEL: Record<StatusComercialProduto, string> = {
 };
 
 function formatDataCurta(d: Date): string {
-  return new Date(d).toLocaleDateString("pt-BR");
+  return new Date(d).toLocaleDateString("pt-BR", { timeZone: "America/Sao_Paulo" });
 }
 
 // Aba 5 "Decisões e Ações" (Zona 3, pedido do Rodrigo): decisões associadas ao produto (comprar/

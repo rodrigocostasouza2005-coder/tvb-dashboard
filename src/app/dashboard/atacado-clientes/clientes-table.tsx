@@ -29,7 +29,7 @@ function formatPct(value: number | null) {
 
 function formatDate(date: Date | null) {
   if (!date) return "—";
-  return new Date(date).toLocaleDateString("pt-BR");
+  return new Date(date).toLocaleDateString("pt-BR", { timeZone: "America/Sao_Paulo" });
 }
 
 const selectClass =

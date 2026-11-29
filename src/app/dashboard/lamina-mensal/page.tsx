@@ -506,7 +506,7 @@ export default async function LaminaMensalPage({
           )}
 
           <p className="mt-6 border-t border-[var(--border)] pt-3 text-center text-xs text-[var(--text-muted)]">
-            TVB Radar — gerado em {new Date().toLocaleDateString("pt-BR")}
+            TVB Radar — gerado em {new Date().toLocaleDateString("pt-BR", { timeZone: "America/Sao_Paulo" })}
           </p>
         </div>
       </LaminaExport>

@@ -10,7 +10,7 @@ function formatBRL(value: number) {
 }
 
 function formatDate(date: Date) {
-  return new Date(date).toLocaleDateString("pt-BR");
+  return new Date(date).toLocaleDateString("pt-BR", { timeZone: "America/Sao_Paulo" });
 }
 
 function AtrasobAdge({ dias }: { dias: number }) {

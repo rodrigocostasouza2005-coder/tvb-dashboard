@@ -31,7 +31,7 @@ const selectClass =
   "w-full rounded-md border border-[var(--border)] bg-[var(--surface-1)] px-2 py-1 text-xs text-[var(--text-primary)]";
 
 function formatDate(d: Date | null) {
-  return d ? new Date(d).toLocaleDateString("pt-BR") : "—";
+  return d ? new Date(d).toLocaleDateString("pt-BR", { timeZone: "America/Sao_Paulo" }) : "—";
 }
 
 function ageStatus(dias: number): { label: string; color: string } {

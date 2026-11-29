@@ -5,7 +5,12 @@ import type { SyncStatusDetalhado, StatusVisual } from "@/lib/sync-runner";
 
 function formatHora(iso: string | null): string {
   if (!iso) return "—";
-  return new Date(iso).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+  // Achado em auditoria (2026-11-28): faltava timeZone aqui, então SSR (servidor, UTC) e
+  // hidratação no cliente (America/Sao_Paulo) formatavam a mesma hora de forma diferente
+  // (ex.: SSR "22:06" vs. cliente "19:06", exatamente o offset UTC-3) — causa raiz confirmada
+  // via diff direto do HTML de SSR contra o DOM pós-hidratação, do erro de hidratação React
+  // (#418) visto em TODAS as páginas do dashboard (esse componente está no layout compartilhado).
+  return new Date(iso).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit", timeZone: "America/Sao_Paulo" });
 }
 
 // "atualizado há Xmin/Xh/Xd" — idade real calculada contra AGORA (parâmetro `agora`, não

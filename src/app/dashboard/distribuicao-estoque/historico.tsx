@@ -8,7 +8,7 @@ import { atualizarStatusMovimentacaoAction } from "./actions";
 // movimentação física; "Executada" é a confirmação humana de que a peça foi movida de fato.
 function dataBR(d: Date | null): string {
   if (!d) return "—";
-  return new Date(d).toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit", year: "numeric" });
+  return new Date(d).toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit", year: "numeric", timeZone: "America/Sao_Paulo" });
 }
 
 export function HistoricoMovimentacoesView({
