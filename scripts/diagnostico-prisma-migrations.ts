@@ -36,6 +36,20 @@ async function main() {
   console.log("=== Colunas reais de ClassificacaoProduto ===");
   console.log(JSON.stringify(colunas.map((c) => c.column_name), null, 2));
 
+  // Verificar se as tabelas/coluna da migration 20261127170000_add_crescimento_premissas
+  // (nao registrada em _prisma_migrations) ja existem de verdade em producao.
+  const tabelasCrescimento = await prisma.$queryRawUnsafe<{ table_name: string }[]>(
+    `SELECT table_name FROM information_schema.tables WHERE table_schema='public' AND table_name IN ('CrescimentoCenario','CrescimentoAjusteLoja','CrescimentoAjusteGrupo','CrescimentoAjusteMensal')`
+  );
+  console.log("=== Tabelas de Crescimento existentes em producao ===");
+  console.log(JSON.stringify(tabelasCrescimento.map((t) => t.table_name), null, 2));
+
+  const colunaCenarioAtivo = await prisma.$queryRawUnsafe<{ column_name: string }[]>(
+    `SELECT column_name FROM information_schema.columns WHERE table_name = 'MapaComprasConfig' AND column_name = 'cenarioAtivo'`
+  );
+  console.log("=== MapaComprasConfig.cenarioAtivo existe? ===");
+  console.log(JSON.stringify(colunaCenarioAtivo, null, 2));
+
   await prisma.$disconnect();
 }
 main();
