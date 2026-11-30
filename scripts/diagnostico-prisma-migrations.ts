@@ -1,55 +1,48 @@
-// Diagnostico temporario, somente leitura - verificar o estado real da tabela _prisma_migrations
-// em producao antes de ligar "prisma migrate deploy" no build (pedido do Rodrigo, 2026-11-30).
-// Objetivo: descobrir se alguma migration foi aplicada manualmente (fora do fluxo oficial do
-// Prisma) e por isso nao esta registrada aqui - isso e exatamente o que aconteceu com
-// 20261123160000_raise_grao_classificacao_produto_cor (aplicada via script de backfill) e
-// possivelmente 20261125170000_revert_classificacao_produto_para_cod (aplicada durante o
-// incidente). Remover este script depois de usado.
-import { prisma } from "@/lib/prisma";
-import { readdirSync } from "fs";
-import { join } from "path";
+// Reconciliacao pontual do historico de migrations do Prisma em producao (2026-11-30).
+//
+// Achado (diagnostico anterior, mesmo workflow): _prisma_migrations tinha uma migration travada
+// em estado de FALHA (20261125170000_revert_classificacao_produto_para_cod - tentou reverter
+// ClassificacaoProduto de volta pra `cod`, falhou com "column cod contains null values", Postgres
+// reverteu a transacao inteira automaticamente - a mudanca NUNCA ficou em vigor de verdade) e 2
+// outras migrations (raise_grao, add_crescimento_premissas) cujo efeito real JA EXISTE no banco
+// (confirmado por leitura de schema: colunas cor/produtoCor presentes, cod ausente; as 4 tabelas
+// de Crescimento + MapaComprasConfig.cenarioAtivo presentes) mas nunca foram REGISTRADAS em
+// _prisma_migrations - foram aplicadas por fora do fluxo oficial (script de backfill / prisma db
+// push), nao por `prisma migrate deploy`.
+//
+// Isso bloqueia QUALQUER uso futuro de `prisma migrate deploy` (ele recusa seguir em frente
+// enquanto houver uma migration "failed" pendente). A correcao é só de BOOKKEEPING — marcar as 3
+// como resolvidas na tabela de controle, usando `prisma migrate resolve --applied`, SEM rodar o
+// SQL de nenhuma delas (o schema real já está no estado final desejado; rodar o SQL da migration
+// de revert de novo seria destrutivo — por isso NUNCA usar --rolled-back aqui, que faria o Prisma
+// tentar reaplicar o DROP na próxima vez).
+import { execSync } from "child_process";
 
-async function main() {
-  const rows = await prisma.$queryRawUnsafe<
-    { migration_name: string; finished_at: Date | null; rolled_back_at: Date | null; logs: string | null }[]
-  >(`SELECT migration_name, finished_at, rolled_back_at, logs FROM "_prisma_migrations" ORDER BY started_at ASC`);
-  console.log("=== _prisma_migrations (producao) ===");
-  console.log(JSON.stringify(rows, null, 2));
+const MIGRATIONS_PARA_RESOLVER = [
+  "20261123160000_raise_grao_classificacao_produto_cor",
+  "20261125170000_revert_classificacao_produto_para_cod",
+  "20261127170000_add_crescimento_premissas",
+];
 
-  const pastas = readdirSync(join(process.cwd(), "prisma", "migrations"), { withFileTypes: true })
-    .filter((d) => d.isDirectory())
-    .map((d) => d.name)
-    .sort();
-  console.log("=== Pastas em prisma/migrations/ (ordem alfabetica/cronologica) ===");
-  console.log(JSON.stringify(pastas, null, 2));
-
-  const aplicadas = new Set(rows.filter((r) => r.finished_at && !r.rolled_back_at).map((r) => r.migration_name));
-  const faltando = pastas.filter((p) => !aplicadas.has(p));
-  console.log("=== Pastas SEM registro de aplicacao bem-sucedida em _prisma_migrations ===");
-  console.log(JSON.stringify(faltando, null, 2));
-
-  // Estado real do schema (coluna cor existe? cod existe?) pra cruzar com o que a tabela de
-  // controle do Prisma acha que esta aplicado.
-  const colunas = await prisma.$queryRawUnsafe<{ column_name: string }[]>(
-    `SELECT column_name FROM information_schema.columns WHERE table_name = 'ClassificacaoProduto' ORDER BY column_name`
-  );
-  console.log("=== Colunas reais de ClassificacaoProduto ===");
-  console.log(JSON.stringify(colunas.map((c) => c.column_name), null, 2));
-
-  // Verificar se as tabelas/coluna da migration 20261127170000_add_crescimento_premissas
-  // (nao registrada em _prisma_migrations) ja existem de verdade em producao.
-  const tabelasCrescimento = await prisma.$queryRawUnsafe<{ table_name: string }[]>(
-    `SELECT table_name FROM information_schema.tables WHERE table_schema='public' AND table_name IN ('CrescimentoCenario','CrescimentoAjusteLoja','CrescimentoAjusteGrupo','CrescimentoAjusteMensal')`
-  );
-  console.log("=== Tabelas de Crescimento existentes em producao ===");
-  console.log(JSON.stringify(tabelasCrescimento.map((t) => t.table_name), null, 2));
-
-  const colunaCenarioAtivo = await prisma.$queryRawUnsafe<{ column_name: string }[]>(
-    `SELECT column_name FROM information_schema.columns WHERE table_name = 'MapaComprasConfig' AND column_name = 'cenarioAtivo'`
-  );
-  console.log("=== MapaComprasConfig.cenarioAtivo existe? ===");
-  console.log(JSON.stringify(colunaCenarioAtivo, null, 2));
-
-  await prisma.$disconnect();
+for (const nome of MIGRATIONS_PARA_RESOLVER) {
+  console.log(`\n=== Resolvendo (--applied, sem rodar SQL): ${nome} ===`);
+  try {
+    const saida = execSync(`npx prisma migrate resolve --applied ${nome}`, { encoding: "utf-8", stdio: "pipe" });
+    console.log(saida);
+  } catch (e: unknown) {
+    const err = e as { stdout?: string; stderr?: string; message?: string };
+    console.log("STDOUT:", err.stdout);
+    console.log("STDERR:", err.stderr);
+    throw e;
+  }
 }
-main();
+
+console.log("\n=== Verificacao final: prisma migrate status ===");
+try {
+  const status = execSync("npx prisma migrate status", { encoding: "utf-8", stdio: "pipe" });
+  console.log(status);
+} catch (e: unknown) {
+  const err = e as { stdout?: string; stderr?: string };
+  console.log("STDOUT:", err.stdout);
+  console.log("STDERR:", err.stderr);
+}
