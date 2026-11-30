@@ -1,21 +1,28 @@
-name: Reconcile production Prisma migrations
+name: Reconcile production Prisma migrations (manual, somente leitura)
 
+# Ate 2026-11-30 este workflow disparava sozinho a cada push em main que tocasse prisma/* e tentava
+# rodar `prisma migrate deploy` contra producao - mas era DESACOPLADO do deploy real do Vercel:
+# uma falha aqui nunca impedia o Vercel de publicar o codigo novo mesmo assim. Ele vinha falhando
+# silenciosamente desde 2026-11-25 (migration travada em erro - ver incidente do PR #117,
+# 2026-11-30) e ninguem notou, porque o deploy "funcionava" de qualquer jeito.
+#
+# Correcao estrutural: `prisma migrate deploy` agora roda DENTRO do proprio build de Production do
+# Vercel (ver scripts/vercel-build.mjs + package.json#scripts.build), gated por
+# VERCEL_ENV === "production" - uma falha de migration ali FALHA O BUILD, o que impede o deploy de
+# verdade. Este workflow perdeu o gatilho automatico (push) de proposito, pra nao rodar
+# `migrate deploy` em paralelo ao build do Vercel (2 execucoes concorrentes do mesmo comando,
+# redundante mesmo que o Prisma serialize via lock). Fica so como ferramenta manual de inspecao -
+# NUNCA escreve nada (nem migration, nem resolve) sem alguem decidir e rodar isso de proposito.
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - "prisma/migrations/**"
-      - "prisma/schema.prisma"
-      - ".github/workflows/reconcile-production-prisma.yml"
 
 permissions:
   contents: read
 
 jobs:
-  reconcile:
+  inspecionar:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
@@ -29,27 +36,7 @@ jobs:
         run: npx prisma validate
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
-      # These migrations were applied to production by earlier controlled SQL
-      # rollouts. Their tables, columns, indexes and constraints were verified
-      # before recording them as applied in Prisma's migration ledger.
-      # Idempotente de propósito (bug real encontrado 2026-11-05, missão Black Friday): rodar este
-      # workflow mais de uma vez — ou adicionar uma migration nova depois da primeira reconciliação
-      # — fazia `migrate resolve --applied` numa migration JÁ marcada como aplicada, que o Prisma
-      # trata como erro fatal (P3008), derrubando o job ANTES da etapa "Deploy pending additive
-      # migrations" rodar. Resultado real: duas rodadas (2026-11-04 e 2026-11-05) falharam aqui e
-      # nenhuma migration nova depois da primeira reconciliação chegou em produção, mesmo com o
-      # merge em main aparentando sucesso. `|| true` torna cada linha um no-op seguro quando já
-      # resolvida, sem mascarar outro tipo de falha real (resolve só falha por "já aplicada" ou por
-      # a migration/schema não existir — ambos já são coberto por `prisma validate` acima).
-      - name: Reconcile previously applied migrations
-        run: |
-          npx prisma migrate resolve --applied 20261027150000_add_classificacao_compras || true
-          npx prisma migrate resolve --applied 20261031180000_add_armazem_conhecido || true
-          npx prisma migrate resolve --applied 20261103190000_add_atacado_prospects || true
-          npx prisma migrate resolve --applied 20261104120000_add_prospect_research_fields || true
-        env:
-          DATABASE_URL: ${{ secrets.DATABASE_URL }}
-      - name: Deploy pending additive migrations
-        run: npx prisma migrate deploy
+      - name: Status real das migrations em producao (somente leitura)
+        run: npx prisma migrate status
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
