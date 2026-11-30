@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useRef, useEffect } from "react";
 import { TipoCompraProduto } from "@prisma/client";
 import { updateCoberturaMetaAction } from "./actions";
 import { ConfirmarDecisaoForm } from "./inteligencia/forms";
@@ -26,17 +26,47 @@ const METRICAS: { key: keyof MesLinha; label: string; destaque?: boolean; decima
   { key: "faltaComprar", label: "Falta comprar", destaque: true },
 ];
 
+// Redesign 2026-11-30 (pedido do Rodrigo, ao vivo no dev): as 8 métricas por produto ficavam
+// todas despejadas junto, sem hierarquia ("eu não quero nesse layout"). Nenhuma informação foi
+// removida — só reorganizada em 2 níveis: CHAVE (Estoque final + Falta comprar, o que decide se
+// "está bem" ou "precisa comprar") sempre visível ao expandir um produto; DETALHE (as outras 6)
+// atrás de um 2º toggle "ver detalhe completo", fechado por padrão.
+const METRICAS_CHAVE = METRICAS.filter((m) => m.destaque);
+const METRICAS_DETALHE = METRICAS.filter((m) => !m.destaque);
+
+function fmtUn(v: number | null) {
+  return v == null ? "—" : v.toLocaleString("pt-BR");
+}
+
+function tituloCelula(mes: MesLinha, metrica: (typeof METRICAS)[number], valor: number | null): string | undefined {
+  if (metrica.key === "estoqueFinal") {
+    return `Estoque final: ${fmtUn(mes.estoqueFinal)} un. · Ideal: ${fmtUn(mes.estoqueIdeal)} un. · Cobertura: ${
+      mes.coberturaAtual != null ? mes.coberturaAtual.toLocaleString("pt-BR", { maximumFractionDigits: 1 }) : "—"
+    } meses · ${mes.tipo === "projetado" ? "projetado" : "realizado"}`;
+  }
+  if (metrica.key === "faltaComprar" && (valor ?? 0) > 0) {
+    return `Falta comprar: ${fmtUn(valor)} un. (ideal ${fmtUn(mes.estoqueIdeal)} − estoque final ${fmtUn(mes.estoqueFinal)})`;
+  }
+  return undefined;
+}
+
 function Celula({ valor, mes, metrica }: { valor: number | null; mes: MesLinha; metrica: (typeof METRICAS)[number] }) {
   const isFalta = metrica.key === "faltaComprar";
+  const faltaPositiva = isFalta && (valor ?? 0) > 0;
   const vazio =
     valor === null ||
     (valor === 0 && (isFalta || (mes.tipo === "realizado" ? metrica.key !== "estoqueFinal" && metrica.key !== "estoqueInicial" : false)));
   return (
     <td
+      title={tituloCelula(mes, metrica, valor)}
       className="min-w-[76px] border-b border-[var(--gridline)] px-2 py-1.5 text-right text-xs tabular-nums"
       style={{
-        backgroundColor: mes.tipo === "projetado" ? "color-mix(in srgb, var(--series-1) 4%, transparent)" : undefined,
-        color: isFalta && (valor ?? 0) > 0 ? "var(--status-critical)" : metrica.destaque ? "var(--text-primary)" : "var(--text-secondary)",
+        backgroundColor: faltaPositiva
+          ? "color-mix(in srgb, var(--status-critical) 10%, transparent)"
+          : mes.tipo === "projetado"
+            ? "color-mix(in srgb, var(--series-1) 4%, transparent)"
+            : undefined,
+        color: faltaPositiva ? "var(--status-critical)" : metrica.destaque ? "var(--text-primary)" : "var(--text-secondary)",
         fontWeight: metrica.destaque ? 600 : 400,
       }}
     >
@@ -51,10 +81,10 @@ function Celula({ valor, mes, metrica }: { valor: number | null; mes: MesLinha; 
   );
 }
 
-function BlocoLinhas({ meses, indent = false }: { meses: MesLinha[]; indent?: boolean }) {
+function BlocoLinhas({ meses, indent = false, metricas = METRICAS }: { meses: MesLinha[]; indent?: boolean; metricas?: typeof METRICAS }) {
   return (
     <>
-      {METRICAS.map((metrica) => (
+      {metricas.map((metrica) => (
         <tr key={metrica.label} className="hover:bg-[var(--page-plane)]">
           <td
             className={`sticky left-0 z-10 border-b border-[var(--gridline)] bg-[var(--surface-1)] px-3 py-1.5 text-xs whitespace-nowrap ${indent ? "pl-8 text-[var(--text-muted)]" : "text-[var(--text-secondary)]"}`}
@@ -67,6 +97,32 @@ function BlocoLinhas({ meses, indent = false }: { meses: MesLinha[]; indent?: bo
         </tr>
       ))}
     </>
+  );
+}
+
+// Sparkline inline (SVG puro, sem dependência nova) do Estoque Final mês a mês — visível já no
+// produto FECHADO, pra dar uma leitura visual imediata sem precisar expandir nada. Ponto vermelho
+// marca mês com "falta comprar" > 0; linha pontilhada marca o início da projeção.
+function Sparkline({ meses }: { meses: MesLinha[] }) {
+  if (meses.length === 0) return null;
+  const valores = meses.map((m) => m.estoqueFinal ?? 0);
+  const max = Math.max(1, ...valores);
+  const w = 108;
+  const h = 22;
+  const pad = 2;
+  const step = valores.length > 1 ? (w - pad * 2) / (valores.length - 1) : 0;
+  const pontos = valores.map((v, i): [number, number] => [pad + i * step, h - pad - (v / max) * (h - pad * 2)]);
+  const primeiroProjIdx = meses.findIndex((m) => m.tipo === "projetado");
+  return (
+    <svg width={w} height={h} className="inline-block shrink-0 align-middle" aria-hidden>
+      {primeiroProjIdx > 0 && (
+        <line x1={pontos[primeiroProjIdx][0]} y1={0} x2={pontos[primeiroProjIdx][0]} y2={h} stroke="var(--border)" strokeDasharray="2 2" strokeWidth={1} />
+      )}
+      <polyline points={pontos.map(([x, y]) => `${x},${y}`).join(" ")} fill="none" stroke="var(--series-1)" strokeWidth={1.5} />
+      {meses.map((m, i) =>
+        (m.faltaComprar ?? 0) > 0 ? <circle key={i} cx={pontos[i][0]} cy={pontos[i][1]} r={1.7} fill="var(--status-critical)" /> : null
+      )}
+    </svg>
   );
 }
 
@@ -197,8 +253,10 @@ function ProdutoBloco({
   onSelect?: (sel: { grupo: string; tipo: TipoCompraProduto; produto: ProdutoMatriz }) => void;
   selecionado?: boolean;
 }) {
-  const [abertoTamanho, setAbertoTamanho] = useState(false);
+  const [aberto, setAberto] = useState(false);
+  const [detalheCompleto, setDetalheCompleto] = useState(false);
   const tamanhos = tamanhoPorProduto.get(produto.produto) ?? [];
+  const faltaTotalProduto = produto.meses.reduce((s, m) => s + (m.faltaComprar ?? 0), 0);
 
   return (
     <>
@@ -207,9 +265,9 @@ function ProdutoBloco({
         style={selecionado ? { backgroundColor: "color-mix(in srgb, var(--series-1) 7%, transparent)" } : undefined}
       >
         <td className="sticky left-0 z-10 bg-[var(--page-plane)] px-3 py-1.5 pl-6 text-xs font-medium whitespace-nowrap text-[var(--text-primary)]" colSpan={1}>
-          <div className="flex items-center gap-1.5">
-            <button type="button" onClick={() => setAbertoTamanho((v) => !v)} className="flex items-center gap-1.5">
-              <span className="inline-block w-3 text-[var(--text-muted)] transition-transform" style={{ transform: abertoTamanho ? "rotate(90deg)" : "rotate(0deg)" }}>
+          <div className="flex items-center gap-2">
+            <button type="button" onClick={() => setAberto((v) => !v)} className="flex items-center gap-1.5" title={aberto ? "Recolher" : "Ver detalhe mensal"}>
+              <span className="inline-block w-3 text-[var(--text-muted)] transition-transform duration-150" style={{ transform: aberto ? "rotate(90deg)" : "rotate(0deg)" }}>
                 ▸
               </span>
             </button>
@@ -226,15 +284,34 @@ function ProdutoBloco({
               produto.produto
             )}
             {tamanhos.length > 0 && <span className="text-[10px] font-normal text-[var(--text-muted)]">({tamanhos.length} tam.)</span>}
+            <Sparkline meses={produto.meses} />
+            {faltaTotalProduto > 0 && (
+              <Badge cor="var(--status-critical)" title="Soma de 'falta comprar' em todos os meses mostrados">
+                falta {faltaTotalProduto.toLocaleString("pt-BR")}
+              </Badge>
+            )}
           </div>
         </td>
         {mesesHeader.map((mes) => (
           <td key={mes} className="bg-[var(--page-plane)]" />
         ))}
       </tr>
-      {abertoTamanho && <TamanhoLinha linhas={tamanhos} mesesHeader={mesesHeader} />}
-      <LinhaRecomendacao tipo={tipo} grupoNome={grupoNome} produto={produto} mesesHeader={mesesHeader} canEdit={canEdit} />
-      <BlocoLinhas meses={produto.meses} indent />
+      {aberto && <TamanhoLinha linhas={tamanhos} mesesHeader={mesesHeader} />}
+      {aberto && <LinhaRecomendacao tipo={tipo} grupoNome={grupoNome} produto={produto} mesesHeader={mesesHeader} canEdit={canEdit} />}
+      {aberto && <BlocoLinhas meses={produto.meses} indent metricas={METRICAS_CHAVE} />}
+      {aberto && (
+        <tr>
+          <td className="sticky left-0 z-10 bg-[var(--surface-1)] py-1 pl-10" colSpan={1}>
+            <button type="button" onClick={() => setDetalheCompleto((v) => !v)} className="text-[10px] font-medium text-[var(--series-1)] hover:underline">
+              {detalheCompleto ? "ocultar" : "ver"} detalhe mês a mês completo (estoque inicial, recebimento, vendas, bonificações, ideal, cobertura)
+            </button>
+          </td>
+          {mesesHeader.map((mes) => (
+            <td key={mes} className="bg-[var(--surface-1)]" />
+          ))}
+        </tr>
+      )}
+      {aberto && detalheCompleto && <BlocoLinhas meses={produto.meses} indent metricas={METRICAS_DETALHE} />}
     </>
   );
 }
@@ -417,6 +494,19 @@ export function MatrizCompras({
 }) {
   const mesesHeader = grupos[0]?.totalMeses.map((m) => m.mes) ?? [];
   const buscaLower = busca.trim().toLowerCase();
+  const scrollRef = useRef<HTMLDivElement>(null);
+
+  // Scroll horizontal inicial: começa ~2 meses antes do início da projeção, em vez de sempre
+  // abrir lá no Set/25 (mês mais antigo) — foco imediato no "presente" sem perder o histórico
+  // recente de 1 scroll pra trás.
+  useEffect(() => {
+    const idxProjecao = grupos[0]?.totalMeses.findIndex((m) => m.tipo === "projetado") ?? -1;
+    if (idxProjecao <= 0 || !scrollRef.current) return;
+    const COL_WIDTH = 76;
+    const BUFFER_MESES = 2;
+    scrollRef.current.scrollLeft = Math.max(0, (idxProjecao - BUFFER_MESES) * COL_WIDTH);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const matchProduto = (p: ProdutoMatriz) => p.produto.toLowerCase().includes(buscaLower) || p.cods.some((c) => c.toLowerCase().includes(buscaLower));
 
@@ -432,7 +522,7 @@ export function MatrizCompras({
 
   return (
     <div className="mb-6">
-      <div className="max-h-[75vh] overflow-auto rounded-lg border border-[var(--border)] bg-[var(--surface-1)] shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
+      <div ref={scrollRef} className="max-h-[75vh] overflow-auto rounded-lg border border-[var(--border)] bg-[var(--surface-1)] shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
         <table className="w-full border-collapse text-sm">
           <thead>
             <tr>
