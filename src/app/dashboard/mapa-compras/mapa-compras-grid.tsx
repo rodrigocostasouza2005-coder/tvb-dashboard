@@ -185,6 +185,8 @@ function ProdutoBloco({
   mesesHeader,
   canEdit,
   tamanhoPorProduto,
+  onSelect,
+  selecionado,
 }: {
   tipo: TipoCompraProduto;
   grupoNome: string;
@@ -192,21 +194,39 @@ function ProdutoBloco({
   mesesHeader: string[];
   canEdit: boolean;
   tamanhoPorProduto: Map<string, TamanhoBreakdownRow[]>;
+  onSelect?: (sel: { grupo: string; tipo: TipoCompraProduto; produto: ProdutoMatriz }) => void;
+  selecionado?: boolean;
 }) {
   const [abertoTamanho, setAbertoTamanho] = useState(false);
   const tamanhos = tamanhoPorProduto.get(produto.produto) ?? [];
 
   return (
     <>
-      <tr>
+      <tr
+        className={selecionado ? "outline outline-2 -outline-offset-2 outline-[var(--series-1)]" : undefined}
+        style={selecionado ? { backgroundColor: "color-mix(in srgb, var(--series-1) 7%, transparent)" } : undefined}
+      >
         <td className="sticky left-0 z-10 bg-[var(--page-plane)] px-3 py-1.5 pl-6 text-xs font-medium whitespace-nowrap text-[var(--text-primary)]" colSpan={1}>
-          <button type="button" onClick={() => setAbertoTamanho((v) => !v)} className="flex items-center gap-1.5">
-            <span className="inline-block w-3 text-[var(--text-muted)] transition-transform" style={{ transform: abertoTamanho ? "rotate(90deg)" : "rotate(0deg)" }}>
-              ▸
-            </span>
-            {produto.produto}
+          <div className="flex items-center gap-1.5">
+            <button type="button" onClick={() => setAbertoTamanho((v) => !v)} className="flex items-center gap-1.5">
+              <span className="inline-block w-3 text-[var(--text-muted)] transition-transform" style={{ transform: abertoTamanho ? "rotate(90deg)" : "rotate(0deg)" }}>
+                ▸
+              </span>
+            </button>
+            {onSelect ? (
+              <button
+                type="button"
+                onClick={() => onSelect({ grupo: grupoNome, tipo, produto })}
+                className="hover:underline"
+                title="Selecionar pra ver o detalhe completo"
+              >
+                {produto.produto}
+              </button>
+            ) : (
+              produto.produto
+            )}
             {tamanhos.length > 0 && <span className="text-[10px] font-normal text-[var(--text-muted)]">({tamanhos.length} tam.)</span>}
-          </button>
+          </div>
         </td>
         {mesesHeader.map((mes) => (
           <td key={mes} className="bg-[var(--page-plane)]" />
@@ -233,6 +253,8 @@ function SubBlocoClassificacao({
   mesesHeader,
   canEdit,
   tamanhoPorProduto,
+  onSelect,
+  produtoSelecionado,
 }: {
   tipo: TipoCompraProduto;
   label: string;
@@ -243,6 +265,8 @@ function SubBlocoClassificacao({
   mesesHeader: string[];
   canEdit: boolean;
   tamanhoPorProduto: Map<string, TamanhoBreakdownRow[]>;
+  onSelect?: (sel: { grupo: string; tipo: TipoCompraProduto; produto: ProdutoMatriz }) => void;
+  produtoSelecionado?: string | null;
 }) {
   const [aberto, setAberto] = useState(false);
 
@@ -265,7 +289,17 @@ function SubBlocoClassificacao({
       <BlocoLinhas meses={meses} indent />
       {aberto &&
         produtos.map((produto) => (
-          <ProdutoBloco key={produto.produto} tipo={tipo} grupoNome={grupoNome} produto={produto} mesesHeader={mesesHeader} canEdit={canEdit} tamanhoPorProduto={tamanhoPorProduto} />
+          <ProdutoBloco
+            key={produto.produto}
+            tipo={tipo}
+            grupoNome={grupoNome}
+            produto={produto}
+            mesesHeader={mesesHeader}
+            canEdit={canEdit}
+            tamanhoPorProduto={tamanhoPorProduto}
+            onSelect={onSelect}
+            selecionado={produtoSelecionado === `${grupoNome}::${produto.produto}`}
+          />
         ))}
     </>
   );
@@ -276,11 +310,15 @@ function GrupoBloco({
   mesesHeader,
   canEdit,
   tamanhoPorProduto,
+  onSelect,
+  produtoSelecionado,
 }: {
   grupo: GrupoMatrizUnificado;
   mesesHeader: string[];
   canEdit: boolean;
   tamanhoPorProduto: Map<string, TamanhoBreakdownRow[]>;
+  onSelect?: (sel: { grupo: string; tipo: TipoCompraProduto; produto: ProdutoMatriz }) => void;
+  produtoSelecionado?: string | null;
 }) {
   const [aberto, setAberto] = useState(false);
   const faltaTotal = grupo.totalMeses.reduce((s, m) => s + m.faltaComprar, 0);
@@ -337,6 +375,8 @@ function GrupoBloco({
             mesesHeader={mesesHeader}
             canEdit={canEdit}
             tamanhoPorProduto={tamanhoPorProduto}
+            onSelect={onSelect}
+            produtoSelecionado={produtoSelecionado}
           />
           <SubBlocoClassificacao
             tipo={TipoCompraProduto.DROP}
@@ -348,6 +388,8 @@ function GrupoBloco({
             mesesHeader={mesesHeader}
             canEdit={canEdit}
             tamanhoPorProduto={tamanhoPorProduto}
+            onSelect={onSelect}
+            produtoSelecionado={produtoSelecionado}
           />
         </>
       )}
@@ -360,11 +402,18 @@ export function MatrizCompras({
   canEdit,
   tamanhoPorProduto,
   busca,
+  onSelect,
+  produtoSelecionado,
 }: {
   grupos: GrupoMatrizUnificado[];
   canEdit: boolean;
   tamanhoPorProduto: Map<string, TamanhoBreakdownRow[]>;
   busca: string;
+  // Opcional: só a Visão Analítica (redesign 2026-11-29) passa isso, pra abrir o painel de
+  // detalhe do produto selecionado ao lado da tabela. Planejamento Mensal não passa — continua
+  // sem painel lateral, clique só expande/colapsa como sempre foi.
+  onSelect?: (sel: { grupo: string; tipo: TipoCompraProduto; produto: ProdutoMatriz }) => void;
+  produtoSelecionado?: string | null;
 }) {
   const mesesHeader = grupos[0]?.totalMeses.map((m) => m.mes) ?? [];
   const buscaLower = busca.trim().toLowerCase();
@@ -390,13 +439,21 @@ export function MatrizCompras({
               <th className="sticky top-0 left-0 z-20 min-w-[220px] border-b border-[var(--gridline)] bg-[var(--surface-1)] px-3 py-2 text-left text-xs font-medium text-[var(--text-muted)]">
                 Família / Produto
               </th>
-              {mesesHeader.map((mes) => {
+              {mesesHeader.map((mes, i) => {
                 const tipoMes = gruposFiltrados[0]?.totalMeses.find((m) => m.mes === mes)?.tipo;
+                const tipoMesAnterior = i > 0 ? gruposFiltrados[0]?.totalMeses.find((m) => m.mes === mesesHeader[i - 1])?.tipo : undefined;
+                // "Início da projeção" (pedido do redesign): borda mais forte na 1ª coluna
+                // projetada, pra marcar visualmente onde o realizado vira projeção.
+                const inicioProjecao = tipoMes === "projetado" && tipoMesAnterior === "realizado";
                 return (
                   <th
                     key={mes}
                     className="sticky top-0 z-10 min-w-[76px] border-b border-[var(--gridline)] px-2 py-2 text-right text-xs font-medium whitespace-nowrap text-[var(--text-muted)]"
-                    style={{ backgroundColor: tipoMes === "projetado" ? "color-mix(in srgb, var(--series-1) 8%, var(--surface-1))" : "var(--surface-1)" }}
+                    style={{
+                      backgroundColor: tipoMes === "projetado" ? "color-mix(in srgb, var(--series-1) 8%, var(--surface-1))" : "var(--surface-1)",
+                      borderLeft: inicioProjecao ? "2px solid var(--series-1)" : undefined,
+                    }}
+                    title={inicioProjecao ? "Início da projeção" : undefined}
                   >
                     {formatMes(mes)}
                   </th>
@@ -406,7 +463,15 @@ export function MatrizCompras({
           </thead>
           <tbody>
             {gruposFiltrados.map((grupo) => (
-              <GrupoBloco key={grupo.grupo} grupo={grupo} mesesHeader={mesesHeader} canEdit={canEdit} tamanhoPorProduto={tamanhoPorProduto} />
+              <GrupoBloco
+                key={grupo.grupo}
+                grupo={grupo}
+                mesesHeader={mesesHeader}
+                canEdit={canEdit}
+                tamanhoPorProduto={tamanhoPorProduto}
+                onSelect={onSelect}
+                produtoSelecionado={produtoSelecionado}
+              />
             ))}
             {gruposFiltrados.length === 0 && (
               <tr>

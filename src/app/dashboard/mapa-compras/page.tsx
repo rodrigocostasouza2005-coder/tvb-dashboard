@@ -29,6 +29,7 @@ import { particionarMatrizCompras } from "./matriz-helpers";
 import { TabsNav } from "./tabs-nav";
 import { FiltrosAnalitica } from "./visao-analitica/filtros-analitica";
 import { VisaoAnaliticaView } from "./visao-analitica/visao-analitica-view";
+import { MapaEstoqueEDemanda } from "./visao-analitica/mapa-estoque-demanda";
 import { IndicadoresComerciaisCompras } from "./planejamento-mensal/indicadores-comerciais-compras";
 import { PremissasDrawer } from "./premissas-drawer";
 import { DetalhamentoModal } from "./detalhamento-modal";
@@ -205,6 +206,7 @@ export default async function MapaComprasPage({ searchParams }: { searchParams: 
               posicaoId: posicaoFiltro,
               tamanho: tamanhoFiltro,
               periodoDias,
+              busca,
             }}
           />
           <VisaoAnaliticaView
@@ -213,6 +215,11 @@ export default async function MapaComprasPage({ searchParams }: { searchParams: 
             dropRows={grupoIn && grupoIn.length > 0 ? dropRows.filter((r) => grupoIn.includes(r.grupo)) : dropRows}
             nomeEscopo={grupoFiltro[0] ?? "o catálogo filtrado"}
           />
+
+          {/* Redesign 2026-11-29: a tabela mensal (antes só na aba Planejamento Mensal) agora
+              também aparece aqui, com o painel de detalhe do produto selecionado ao lado — a
+              Visão Analítica vira a tela unificada pedida pelo Rodrigo. */}
+          <MapaEstoqueEDemanda grupos={gruposMatriz} canEdit={canEdit} tamanhoPorProduto={tamanhoPorProduto} busca={busca} basePath={BASE_PATH} />
         </>
       ) : (
         <>

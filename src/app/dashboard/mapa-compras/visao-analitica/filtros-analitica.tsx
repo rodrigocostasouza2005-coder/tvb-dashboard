@@ -10,6 +10,7 @@ export type FiltrosAnaliticaValue = {
   posicaoId: string; // "" = consolidado
   tamanho: string; // "" = todos
   periodoDias: number;
+  busca: string; // "" = sem busca — mesmo param `busca` compartilhado com InteligenciaFiltros
 };
 
 // Filtros da Visão Analítica (seção 4/5.1 do briefing) — grupo usa a MESMA chave de query string
@@ -102,6 +103,17 @@ export function FiltrosAnalitica({
             </option>
           ))}
         </select>
+      </label>
+
+      <label className="flex flex-col gap-1">
+        <span className="text-[11px] font-medium text-[var(--text-muted)]">Produto / SKU</span>
+        <input
+          type="text"
+          name="busca"
+          defaultValue={value.busca}
+          placeholder="Buscar produto ou cod..."
+          className="rounded-md border border-[var(--border)] bg-[var(--page-plane)] px-2 py-1.5 text-xs text-[var(--text-primary)]"
+        />
       </label>
 
       <button type="submit" className="rounded-md border border-[var(--border)] bg-[var(--page-plane)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--surface-1)]">

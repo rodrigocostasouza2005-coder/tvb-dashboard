@@ -1,0 +1,180 @@
+"use client";
+
+import { useSearchParams } from "next/navigation";
+import { BarChart, Bar, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from "recharts";
+import { TipoCompraProduto } from "@prisma/client";
+import { MiniStatTile } from "../../stat-tile";
+import type { ProdutoMatriz } from "../matriz-helpers";
+import type { TamanhoBreakdownRow } from "@/lib/metrics";
+
+const MES_NOMES = ["Jan", "Fev", "Mar", "Abr", "Mai", "Jun", "Jul", "Ago", "Set", "Out", "Nov", "Dez"];
+function formatMes(mes: string) {
+  const [y, m] = mes.split("-");
+  return `${MES_NOMES[parseInt(m) - 1]}/${y.slice(2)}`;
+}
+
+export type ProdutoSelecionado = {
+  grupo: string;
+  tipo: TipoCompraProduto;
+  produto: ProdutoMatriz;
+};
+
+// Painel de detalhe do produto selecionado na Mapa de Estoque e Demanda (seção 5 do redesign
+// pedido pelo Rodrigo, 2026-11-29) — só reaproveita dado JÁ CALCULADO (produto.meses vem de
+// getMapaDeComprasDetalhado, produto.recomendacao vem de getRecomendacoesBestSeller/Drop via
+// matriz-helpers.ts, tamanhoPorProduto vem de getTamanhoBreakdown). Nenhum cálculo novo aqui.
+export function ProdutoDetalhePanel({
+  selecionado,
+  tamanhos,
+  basePath,
+}: {
+  selecionado: ProdutoSelecionado | null;
+  tamanhos: TamanhoBreakdownRow[];
+  basePath: string;
+}) {
+  const searchParams = useSearchParams();
+
+  if (!selecionado) {
+    return (
+      <div className="flex h-full min-h-[200px] items-center justify-center rounded-lg border border-dashed border-[var(--border)] p-6 text-center text-xs text-[var(--text-muted)]">
+        Selecione um produto na tabela ao lado para ver o detalhe (estoque, demanda, grade por tamanho e compra sugerida).
+      </div>
+    );
+  }
+
+  const { grupo, tipo, produto } = selecionado;
+  const r = produto.recomendacao;
+
+  // "Estoque Atual" = último mês REALIZADO (não projetado) — mesma convenção da tabela mensal.
+  const mesesRealizados = produto.meses.filter((m) => m.tipo === "realizado");
+  const mesAtual = mesesRealizados[mesesRealizados.length - 1] ?? produto.meses[0];
+  // Estoque ideal do MESMO mês de referência, pra comparar maçã com maçã (a tabela mensal já
+  // mostra o ideal mês a mês — aqui só destacamos o do mês de referência do "Estoque Atual").
+  const estoqueIdealRef = mesAtual?.estoqueIdeal ?? null;
+
+  const ultimoMes = produto.meses[produto.meses.length - 1];
+  const verDetalhesHref = (() => {
+    const params = new URLSearchParams(searchParams.toString());
+    params.set("detalheGrupo", grupo);
+    if (ultimoMes) params.set("detalheMes", ultimoMes.mes);
+    return `${basePath}?${params.toString()}`;
+  })();
+
+  const dadoGrade = tamanhos.map((t) => ({ tamanho: t.tamanho, "Estoque atual": t.estoque, "Vendido no período": t.vendido }));
+  const dadoDemanda = produto.meses.map((m) => ({
+    mes: formatMes(m.mes),
+    "Vendas (líquido)": m.tipo === "realizado" ? m.vendas : null,
+    Projeção: m.tipo === "projetado" ? m.vendas : null,
+  }));
+
+  return (
+    <div className="flex flex-col gap-4 rounded-lg border border-[var(--border)] bg-[var(--surface-1)] p-4">
+      <div>
+        <div className="flex flex-wrap items-center gap-2">
+          <h3 className="text-sm font-semibold text-[var(--text-primary)]">{produto.produto}</h3>
+          <span
+            className="whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] font-semibold"
+            style={{
+              backgroundColor: `color-mix(in srgb, ${tipo === TipoCompraProduto.BEST_SELLER ? "var(--series-1)" : "var(--series-2)"} 15%, transparent)`,
+              color: tipo === TipoCompraProduto.BEST_SELLER ? "var(--series-1)" : "var(--series-2)",
+            }}
+          >
+            {tipo === TipoCompraProduto.BEST_SELLER ? "Best Seller" : "Drop"}
+          </span>
+          {produto.divergente && (
+            <span className="whitespace-nowrap rounded-full bg-[color-mix(in_srgb,var(--status-warning)_15%,transparent)] px-2 py-0.5 text-[10px] font-semibold text-[var(--status-warning)]">
+              classificação divergente por tamanho
+            </span>
+          )}
+        </div>
+        <p className="mt-0.5 text-xs text-[var(--text-muted)]">
+          Família: {grupo} {produto.cods.length > 0 && <>· {produto.cods.length} SKU(s)</>}
+        </p>
+      </div>
+
+      <div className="grid grid-cols-2 gap-2">
+        <MiniStatTile label="Estoque Atual" value={mesAtual ? mesAtual.estoqueFinal.toLocaleString("pt-BR") : "—"} />
+        <MiniStatTile label="Estoque Ideal (mês ref.)" value={estoqueIdealRef != null ? estoqueIdealRef.toLocaleString("pt-BR") : "—"} />
+        <MiniStatTile
+          label="Cobertura atual"
+          value={r?.coberturaAtualDias != null ? `${r.coberturaAtualDias.toLocaleString("pt-BR", { maximumFractionDigits: 1 })} dias` : "—"}
+        />
+        <MiniStatTile
+          label="Compra Sugerida"
+          value={r ? `${r.quantidadeSugerida.toLocaleString("pt-BR")} un.` : "—"}
+          tone={r && r.quantidadeSugerida > 0 ? "warning" : "default"}
+        />
+      </div>
+
+      <div>
+        <h4 className="mb-1.5 text-xs font-medium text-[var(--text-secondary)]">Estoque e vendas por tamanho (grade real do produto)</h4>
+        {dadoGrade.length === 0 ? (
+          <p className="text-xs text-[var(--text-muted)]">Sem detalhe por tamanho disponível para este produto.</p>
+        ) : (
+          <ResponsiveContainer width="100%" height={Math.max(120, dadoGrade.length * 28)}>
+            <BarChart data={dadoGrade} layout="vertical" margin={{ top: 4, right: 8, left: 0, bottom: 4 }}>
+              <CartesianGrid strokeDasharray="3 3" stroke="var(--gridline)" horizontal={false} />
+              <XAxis type="number" tick={{ fill: "var(--text-muted)", fontSize: 10 }} axisLine={false} tickLine={false} />
+              <YAxis type="category" dataKey="tamanho" tick={{ fill: "var(--text-muted)", fontSize: 10 }} axisLine={false} tickLine={false} width={32} />
+              <Tooltip contentStyle={{ background: "var(--surface-1)", border: "1px solid var(--border)", borderRadius: 8, fontSize: 12 }} />
+              <Bar dataKey="Estoque atual" fill="var(--series-1)" radius={[0, 2, 2, 0]} maxBarSize={14} />
+              <Bar dataKey="Vendido no período" fill="var(--text-muted)" radius={[0, 2, 2, 0]} maxBarSize={14} />
+            </BarChart>
+          </ResponsiveContainer>
+        )}
+        {/* Nota honesta: não existe "compra sugerida por tamanho" calculada pra 1 produto
+            específico (só agregada pro recorte inteiro, em getVisaoAnaliticaMapaCompras) — por
+            isso não aparece aqui, pra não inventar um número que o sistema não calcula. */}
+      </div>
+
+      <div>
+        <h4 className="mb-1.5 text-xs font-medium text-[var(--text-secondary)]">Evolução da demanda (vendas líquidas por mês)</h4>
+        <ResponsiveContainer width="100%" height={160}>
+          <LineChart data={dadoDemanda} margin={{ top: 4, right: 8, left: 0, bottom: 4 }}>
+            <CartesianGrid strokeDasharray="3 3" stroke="var(--gridline)" vertical={false} />
+            <XAxis dataKey="mes" tick={{ fill: "var(--text-muted)", fontSize: 10 }} axisLine={false} tickLine={false} />
+            <YAxis tick={{ fill: "var(--text-muted)", fontSize: 10 }} axisLine={false} tickLine={false} width={32} />
+            <Tooltip contentStyle={{ background: "var(--surface-1)", border: "1px solid var(--border)", borderRadius: 8, fontSize: 12 }} />
+            <Line type="monotone" dataKey="Vendas (líquido)" stroke="var(--text-primary)" strokeWidth={2} dot={{ r: 2 }} connectNulls={false} />
+            <Line type="monotone" dataKey="Projeção" stroke="var(--series-1)" strokeDasharray="4 3" strokeWidth={2} dot={{ r: 2 }} connectNulls={false} />
+          </LineChart>
+        </ResponsiveContainer>
+      </div>
+
+      {r && (r.avisos.length > 0 || r.premissas.length > 0) && (
+        <div className="rounded-md border border-[color-mix(in_srgb,var(--status-warning)_30%,var(--border))] bg-[color-mix(in_srgb,var(--status-warning)_8%,transparent)] p-3">
+          <h4 className="mb-1 text-xs font-semibold text-[var(--status-warning)]">Pontos de Atenção</h4>
+          {r.avisos.length > 0 ? (
+            <ul className="space-y-1 text-xs text-[var(--text-secondary)]">
+              {r.avisos.map((a, i) => (
+                <li key={i} className="flex gap-1.5">
+                  <span className="text-[var(--status-warning)]">•</span>
+                  {a}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-xs text-[var(--text-muted)]">Nenhum aviso — recomendação sem ressalvas conhecidas.</p>
+          )}
+          {r.premissas.length > 0 && (
+            <details className="mt-1.5">
+              <summary className="cursor-pointer text-[10px] text-[var(--text-muted)] underline">premissas usadas no cálculo</summary>
+              <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[10px] text-[var(--text-muted)]">
+                {r.premissas.map((p, i) => (
+                  <li key={i}>{p}</li>
+                ))}
+              </ul>
+            </details>
+          )}
+        </div>
+      )}
+
+      <a
+        href={verDetalhesHref}
+        className="rounded-md border border-[var(--border)] bg-[var(--page-plane)] px-3 py-1.5 text-center text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--surface-1)]"
+      >
+        Ver Detalhes Completos do Grupo
+      </a>
+    </div>
+  );
+}

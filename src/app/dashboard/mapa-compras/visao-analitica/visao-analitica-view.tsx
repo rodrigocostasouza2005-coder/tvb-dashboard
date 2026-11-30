@@ -61,6 +61,10 @@ export function VisaoAnaliticaView({
 
   return (
     <div className="flex flex-col gap-4">
+      {/* Redesign 2026-11-29 (pedido do Rodrigo): indicadores superiores são só quantidade/
+          planejamento físico de estoque — sem verba/orçamento/valor de compra/custo estimado.
+          O valor em R$ continua disponível no "Resumo da Compra" mais abaixo (seção secundária),
+          nunca aqui no topo. */}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
         <StatTile label="COMPRA SUGERIDA" value={`${formatNumero(kpis.compraSugeridaTotal)} un.`} />
         <StatTile label="ESTOQUE DISPONÍVEL" value={`${formatNumero(kpis.estoqueDisponivel)} un.`} />
@@ -70,11 +74,15 @@ export function VisaoAnaliticaView({
           value={kpis.coberturaMediaDias != null ? `${formatNumero(kpis.coberturaMediaDias, 1)} dias` : "—"}
           subValue="média ponderada do recorte"
         />
-        <StatTile label="VALOR ESTIMADO DA COMPRA" value={formatMoeda(kpis.valorEstimadoCompra)} status={kpis.valorEstimadoCompra > 0 ? "warning" : undefined} />
         <StatTile
           label="PRODUTOS EM RISCO DE RUPTURA"
           value={String(kpis.produtosEmRupturaCount)}
           status={kpis.produtosEmRupturaCount > 0 ? "critical" : "good"}
+        />
+        <StatTile
+          label="PRODUTOS COM EXCESSO"
+          value={String(produtosComExcesso)}
+          status={produtosComExcesso > 0 ? "warning" : "good"}
         />
       </div>
 
