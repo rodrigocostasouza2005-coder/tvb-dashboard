@@ -22,3 +22,4 @@ export * from "./mapa-compras-crescimento";
 export * from "./mapa-compras-visao-analitica";
 export * from "./reposicao-sinais";
 export * from "./reposicao-bestseller-consolidada";
+export * from "./historico-estoque";

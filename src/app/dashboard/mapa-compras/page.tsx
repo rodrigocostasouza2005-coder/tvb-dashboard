@@ -13,6 +13,7 @@ import {
   getDistinctTamanhos,
   getPremissasCrescimento,
   getVisaoAnaliticaMapaCompras,
+  getHistoricoEstoquePorCanal,
 } from "@/lib/metrics";
 import { StatusComercialProduto } from "@prisma/client";
 import { getGrupoRestriction } from "@/lib/permissions";
@@ -125,6 +126,12 @@ export default async function MapaComprasPage({ searchParams }: { searchParams: 
         })
       : null;
 
+  // Histórico de estoque por canal (seção 3 do pedido do Rodrigo, 2026-11-30) — mesma fonte
+  // compartilhada com a Área Estoque (getHistoricoEstoquePorCanal), filtrado pelo mesmo grupo já
+  // ativo nesta aba, só pra validar a compra sugerida, nunca uma recomendação nova.
+  const historicoEstoque =
+    aba === "analitica" ? await getHistoricoEstoquePorCanal({ grupoIn: grupoIn && grupoIn.length > 0 ? grupoIn : undefined }) : null;
+
   function queryAtual(): Record<string, string | string[] | undefined> {
     return {
       aba,
@@ -233,6 +240,7 @@ export default async function MapaComprasPage({ searchParams }: { searchParams: 
             bsRows={grupoIn && grupoIn.length > 0 ? bsRows.filter((r) => grupoIn.includes(r.grupo)) : bsRows}
             dropRows={grupoIn && grupoIn.length > 0 ? dropRows.filter((r) => grupoIn.includes(r.grupo)) : dropRows}
             nomeEscopo={grupoFiltro[0] ?? "o catálogo filtrado"}
+            historicoEstoque={historicoEstoque ?? { pontos: [], primeiroDiaReal: null, ultimoDiaReal: null, totalDiasReais: 0 }}
           />
 
           {/* Redesign 2026-11-29: a tabela mensal (antes só na aba Planejamento Mensal) agora

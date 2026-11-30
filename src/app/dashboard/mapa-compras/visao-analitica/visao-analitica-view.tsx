@@ -1,8 +1,9 @@
 import { StatTile } from "../../stat-tile";
 import { formatMoeda, formatNumero, formatPct } from "../inteligencia/format";
-import type { VisaoAnaliticaResultado, RecomendacaoBestSellerPorProduto, RecomendacaoDropPorProduto } from "@/lib/metrics";
+import type { VisaoAnaliticaResultado, RecomendacaoBestSellerPorProduto, RecomendacaoDropPorProduto, HistoricoEstoqueResultado } from "@/lib/metrics";
 import { GradeChart } from "./grade-chart";
 import { BestSellerChart } from "./best-seller-chart";
+import { HistoricoEstoqueChart } from "../../historico-estoque-chart";
 
 const SITUACAO_LABEL: Record<string, { label: string; tom: "good" | "warning" | "critical" | "serious" }> = {
   ruptura: { label: "Ruptura", tom: "critical" },
@@ -39,11 +40,13 @@ export function VisaoAnaliticaView({
   bsRows,
   dropRows,
   nomeEscopo,
+  historicoEstoque,
 }: {
   resultado: VisaoAnaliticaResultado;
   bsRows: RecomendacaoBestSellerPorProduto[];
   dropRows: RecomendacaoDropPorProduto[];
   nomeEscopo: string;
+  historicoEstoque: HistoricoEstoqueResultado;
 }) {
   const { kpis, porTamanho, bestSellerVsNao, insights } = resultado;
 
@@ -85,6 +88,13 @@ export function VisaoAnaliticaView({
           status={produtosComExcesso > 0 ? "warning" : "good"}
         />
       </div>
+
+      {/* Histórico de estoque por canal (pedido do Rodrigo, 2026-11-30) — ajuda a validar a
+          compra sugerida acima olhando o comportamento REAL do estoque, não só a projeção.
+          Mesmo componente/fonte de dado da Área Estoque (getHistoricoEstoquePorCanal), filtrado
+          pelo mesmo grupo/coleção já ativos nesta tela (ver page.tsx). Nunca vira recomendação
+          automática — é só ferramenta de investigação, igual pedido na seção 3 do Rodrigo. */}
+      <HistoricoEstoqueChart resultado={historicoEstoque} titulo={`Histórico de Estoque por Canal — ${nomeEscopo}`} />
 
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
         <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-1)] p-4">
