@@ -6,10 +6,8 @@ import {
   getVisaoConsolidadaCompras,
   getRecomendacoesBestSeller,
   getRecomendacoesDrop,
-  getFilaRevisaoClassificacao,
   getTamanhoBreakdown,
   getAvaliacaoDecisoesPorProdutoGrupoPeriodo,
-  getCodsComOportunidadeTransferencia,
   getPosicoesEstoque,
   getDistinctGrupos,
   getDistinctTamanhos,
@@ -23,7 +21,6 @@ import { toArray, type RawSearchParams } from "@/lib/filters";
 import { MatrizCompras } from "./mapa-compras-grid";
 import { InteligenciaFiltros } from "./inteligencia/filtros";
 import { ConsolidadoView } from "./inteligencia/consolidado-view";
-import { AlertasView } from "./inteligencia/alertas-view";
 import { AvaliacaoDecisoesView } from "./avaliacao/avaliacao-view";
 import { particionarMatrizCompras } from "./matriz-helpers";
 import { TabsNav } from "./tabs-nav";
@@ -79,11 +76,9 @@ export default async function MapaComprasPage({ searchParams }: { searchParams: 
     classificacaoPorProduto,
     bsRows,
     dropRows,
-    filaRevisao,
     filtroOpcoes,
     visao,
     avaliacoesDecisoes,
-    oportunidadesTransferencia,
     posicoesEstoque,
     distinctGrupos,
     distinctTamanhos,
@@ -93,14 +88,9 @@ export default async function MapaComprasPage({ searchParams }: { searchParams: 
     getClassificacaoPorProduto(),
     getRecomendacoesBestSeller(comprasFiltro),
     getRecomendacoesDrop(comprasFiltro),
-    getFilaRevisaoClassificacao(),
     getClassificacaoFilterOptions(),
     getVisaoConsolidadaCompras(comprasFiltro),
     getAvaliacaoDecisoesPorProdutoGrupoPeriodo(),
-    // Sinal aditivo (docs/planejamento-inteligente-estoque.md §16.2 item 3, §19.6): oportunidades
-    // de transferência já calculadas pelo motor de Distribuição, reaproveitadas pra avisar antes
-    // de uma sugestão de compra — nunca recalculado, nunca altera nenhuma sugestão.
-    getCodsComOportunidadeTransferencia({ grupoIn, colecaoIn }),
     getPosicoesEstoque(),
     getDistinctGrupos(),
     getDistinctTamanhos(),
@@ -192,10 +182,39 @@ export default async function MapaComprasPage({ searchParams }: { searchParams: 
 
       {aba === "analitica" && visaoAnalitica ? (
         <>
+          {/* Pedido do Rodrigo 2026-11-29: selecionar um grupo de produto e a tela inteira virar
+              o mapa de compras dedicado dele, com efeito imediato (sem botão Aplicar) — ver
+              feedback_inline_controls. Substitui o select de Grupo que existia dentro do form de
+              filtros (preservado via hidden input lá, pra não se perder ao aplicar outro filtro). */}
+          <div className="mb-3 flex flex-wrap gap-1.5">
+            <a
+              href={hrefSemParams("grupo")}
+              className={`rounded-full border px-3 py-1 text-xs font-medium whitespace-nowrap ${
+                grupoFiltro.length === 0
+                  ? "border-[var(--series-1)] bg-[color-mix(in_srgb,var(--series-1)_15%,transparent)] text-[var(--series-1)]"
+                  : "border-[var(--border)] bg-[var(--surface-1)] text-[var(--text-secondary)] hover:bg-[var(--page-plane)]"
+              }`}
+            >
+              Todos
+            </a>
+            {distinctGrupos.map((g) => (
+              <a
+                key={g}
+                href={hrefComParam("grupo", g)}
+                className={`rounded-full border px-3 py-1 text-xs font-medium whitespace-nowrap ${
+                  grupoFiltro[0] === g
+                    ? "border-[var(--series-1)] bg-[color-mix(in_srgb,var(--series-1)_15%,transparent)] text-[var(--series-1)]"
+                    : "border-[var(--border)] bg-[var(--surface-1)] text-[var(--text-secondary)] hover:bg-[var(--page-plane)]"
+                }`}
+              >
+                {g}
+              </a>
+            ))}
+          </div>
+
           <FiltrosAnalitica
             basePath={BASE_PATH}
             abaAtiva={aba}
-            grupos={distinctGrupos}
             colecoes={filtroOpcoes.colecoes}
             posicoes={todasPosicoes}
             tamanhos={distinctTamanhos}
@@ -270,20 +289,6 @@ export default async function MapaComprasPage({ searchParams }: { searchParams: 
       <hr className="my-6 border-[var(--border)]" />
 
       <ConsolidadoView visao={visao} canEdit={canEdit} />
-
-      <details className="mb-4 mt-4 rounded-lg border border-[var(--border)] bg-[var(--surface-1)]" open={filaRevisao.length > 0}>
-        <summary className="cursor-pointer px-4 py-2.5 text-sm font-medium text-[var(--text-secondary)]">
-          Fila de revisão &amp; Alertas
-          {filaRevisao.length > 0 && (
-            <span className="ml-2 rounded-full bg-[var(--status-warning)] px-1.5 py-0.5 text-[10px] font-semibold text-white">
-              {filaRevisao.length}
-            </span>
-          )}
-        </summary>
-        <div className="border-t border-[var(--border)] p-4">
-          <AlertasView bsRows={bsRows} dropRows={dropRows} filaRevisao={filaRevisao} oportunidadesTransferencia={oportunidadesTransferencia} />
-        </div>
-      </details>
 
       <details className="mb-4 rounded-lg border border-[var(--border)] bg-[var(--surface-1)]">
         <summary className="cursor-pointer px-4 py-2.5 text-sm font-medium text-[var(--text-secondary)]">

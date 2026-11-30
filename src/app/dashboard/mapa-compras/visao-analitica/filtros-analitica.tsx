@@ -20,7 +20,6 @@ export type FiltrosAnaliticaValue = {
 export function FiltrosAnalitica({
   basePath,
   abaAtiva,
-  grupos,
   colecoes,
   posicoes,
   tamanhos,
@@ -28,7 +27,6 @@ export function FiltrosAnalitica({
 }: {
   basePath: string;
   abaAtiva: string;
-  grupos: string[];
   colecoes: string[];
   posicoes: PosicaoEstoque[];
   tamanhos: string[];
@@ -37,18 +35,10 @@ export function FiltrosAnalitica({
   return (
     <GetForm action={basePath} className="mb-4 flex flex-wrap items-end gap-3 rounded-lg border border-[var(--border)] bg-[var(--surface-1)] p-3">
       <input type="hidden" name="aba" value={abaAtiva} />
-      <label className="flex flex-col gap-1">
-        <span className="text-[11px] font-medium text-[var(--text-muted)]">Grupo</span>
-        <select name="grupo" defaultValue={value.grupo} className="rounded-md border border-[var(--border)] bg-[var(--page-plane)] px-2 py-1.5 text-xs text-[var(--text-primary)]">
-          <option value="">Todos os grupos</option>
-          {grupos.map((g) => (
-            <option key={g} value={g}>
-              {g}
-            </option>
-          ))}
-        </select>
-      </label>
-
+      {/* Grupo não é mais escolhido aqui — virou a faixa de pills no topo da página (seleção
+          imediata). Precisa continuar indo junto quando ESTE form for submetido (outro filtro
+          mudando), senão a seleção de grupo se perderia. */}
+      <input type="hidden" name="grupo" value={value.grupo} />
       <label className="flex flex-col gap-1">
         <span className="text-[11px] font-medium text-[var(--text-muted)]">Coleção</span>
         <select name="colecao" defaultValue={value.colecao} className="rounded-md border border-[var(--border)] bg-[var(--page-plane)] px-2 py-1.5 text-xs text-[var(--text-primary)]">

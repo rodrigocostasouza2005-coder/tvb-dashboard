@@ -1,7 +1,6 @@
 import {
   classificarProdutoAction,
   setParametrosBestSellerGrupoAction,
-  setOrcamentoTotalPlanejadoAction,
   confirmarDecisaoCompraAction,
 } from "../classificacao-actions";
 import { TipoCompraProduto, StatusComercialProduto, PossibilidadeReposicao } from "@prisma/client";
@@ -49,7 +48,6 @@ export function ClassificarProdutoForm({ cod, produto, grupo, colecao }: { cod: 
           (validada também no servidor em classificacao-actions.ts/upsertClassificacaoProduto). */}
       <input type="date" name="dataLancamento" required title="Data de lançamento (obrigatória)" className={inputClass} />
       <input type="date" name="dataEncerramentoPrevista" title="Data prevista de encerramento (Drop)" className={inputClass} />
-      <input type="number" name="orcamentoDrop" placeholder="Orçamento do Drop (R$)" step="0.01" className={`${inputClass} w-28`} />
       <button type="submit" className={btnClass}>
         Classificar
       </button>
@@ -91,32 +89,6 @@ export function ConfirmarDecisaoForm({
       <input type="text" name="justificativaAjuste" placeholder="Justificativa do ajuste (se mudou o número)" className={`${inputClass} w-44`} />
       <button type="submit" className={btnClass} title="Confirma a decisão — grava sugerido, aprovado e premissas usadas">
         Confirmar
-      </button>
-    </form>
-  );
-}
-
-export function OrcamentoTotalForm({ valorAtual, canEdit }: { valorAtual: number | null; canEdit: boolean }) {
-  if (!canEdit) {
-    return (
-      <span className="text-sm text-[var(--text-secondary)]">
-        Orçamento total planejado: <strong>{valorAtual != null ? `R$ ${valorAtual.toLocaleString("pt-BR")}` : "não definido"}</strong>
-      </span>
-    );
-  }
-  return (
-    <form action={setOrcamentoTotalPlanejadoAction} className="flex items-center gap-2">
-      <label className="text-sm text-[var(--text-secondary)]">Orçamento total planejado (R$):</label>
-      <input
-        type="number"
-        name="orcamentoTotalPlanejado"
-        defaultValue={valorAtual ?? ""}
-        step="0.01"
-        placeholder="sem limite"
-        className="w-32 rounded-md border border-[var(--border)] bg-[var(--surface-1)] px-2 py-1 text-right text-sm tabular-nums text-[var(--text-primary)]"
-      />
-      <button type="submit" className="rounded-md border border-[var(--border)] px-2.5 py-1 text-sm text-[var(--text-secondary)] hover:bg-[var(--page-plane)]">
-        Salvar
       </button>
     </form>
   );
