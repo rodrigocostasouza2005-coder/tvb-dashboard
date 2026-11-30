@@ -46,6 +46,10 @@ function formDataComCods(produto: string, cods: string[], extras: Record<string,
   return fd;
 }
 
+// Grão de ClassificacaoProduto mudou de `cod` pra produto+cor em 2026-11-19/23 (ver
+// prisma/schema.prisma) — classificarProdutoEmLoteAction passou a agrupar os cods válidos por
+// COR real (resolvida via Sale/StockSnapshot, nunca o formulário) e fazer 1 upsert por cor
+// distinta, não mais 1 upsert por cod.
 describe("classificarProdutoEmLoteAction — segurança e integridade", () => {
   beforeEach(() => {
     saleFindMany.mockReset().mockResolvedValue([]);
@@ -59,31 +63,31 @@ describe("classificarProdutoEmLoteAction — segurança e integridade", () => {
   it("nunca confia no `cod` do formulário: rejeita cod que pertence a OUTRO produto na fonte real, nunca grava classificação para ele", async () => {
     // Formulário diz que "COD-INTRUSO" é da "Camisa Polo", mas a fonte real (Sale) diz que
     // pertence a "Jaqueta Drop" — simula campo oculto adulterado no cliente.
-    saleFindMany.mockResolvedValue([{ cod: "COD-1", produto: "Camisa Polo", grupo: "Polos" }, { cod: "COD-INTRUSO", produto: "Jaqueta Drop", grupo: "Jaquetas" }]);
+    saleFindMany.mockResolvedValue([
+      { cod: "COD-1", produto: "Camisa Polo", grupo: "Polos", cor: "Azul" },
+      { cod: "COD-INTRUSO", produto: "Jaqueta Drop", grupo: "Jaquetas", cor: "Preta" },
+    ]);
 
     const { classificarProdutoEmLoteAction } = await import("../classificacao-actions");
     await classificarProdutoEmLoteAction(formDataComCods("Camisa Polo", ["COD-1", "COD-INTRUSO"]));
 
     expect(classificacaoProdutoUpsert).toHaveBeenCalledTimes(1);
-    const codsGravados = classificacaoProdutoUpsert.mock.calls.map((c) => (c[0] as { create: { cod: string } }).create.cod);
-    expect(codsGravados).toEqual(["COD-1"]);
-    expect(codsGravados).not.toContain("COD-INTRUSO");
+    const produtosCorGravados = classificacaoProdutoUpsert.mock.calls.map((c) => (c[0] as { create: { produtoCor: string } }).create.produtoCor);
+    expect(produtosCorGravados).toEqual(["Camisa Polo::Azul"]);
   });
 
   it("rejeita cod inexistente (não aparece em Sale nem StockSnapshot) — nenhum upsert fabricado", async () => {
-    saleFindMany.mockResolvedValue([{ cod: "COD-1", produto: "Camisa Polo", grupo: "Polos" }]);
+    saleFindMany.mockResolvedValue([{ cod: "COD-1", produto: "Camisa Polo", grupo: "Polos", cor: "Azul" }]);
     stockSnapshotFindMany.mockResolvedValue([]);
 
     const { classificarProdutoEmLoteAction } = await import("../classificacao-actions");
     await classificarProdutoEmLoteAction(formDataComCods("Camisa Polo", ["COD-1", "COD-FANTASMA"]));
 
     expect(classificacaoProdutoUpsert).toHaveBeenCalledTimes(1);
-    const codsGravados = classificacaoProdutoUpsert.mock.calls.map((c) => (c[0] as { create: { cod: string } }).create.cod);
-    expect(codsGravados).toEqual(["COD-1"]);
   });
 
   it("deduplica cod repetido no formulário (reenvio) — grava 1 vez só, não 2x", async () => {
-    saleFindMany.mockResolvedValue([{ cod: "COD-1", produto: "Camisa Polo", grupo: "Polos" }]);
+    saleFindMany.mockResolvedValue([{ cod: "COD-1", produto: "Camisa Polo", grupo: "Polos", cor: "Azul" }]);
 
     const { classificarProdutoEmLoteAction } = await import("../classificacao-actions");
     await classificarProdutoEmLoteAction(formDataComCods("Camisa Polo", ["COD-1", "COD-1"]));
@@ -92,7 +96,7 @@ describe("classificarProdutoEmLoteAction — segurança e integridade", () => {
   });
 
   it("grupo gravado vem SEMPRE da fonte real (Sale/StockSnapshot), nunca de um valor arbitrário do formulário", async () => {
-    saleFindMany.mockResolvedValue([{ cod: "COD-1", produto: "Camisa Polo", grupo: "Grupo Real Do Banco" }]);
+    saleFindMany.mockResolvedValue([{ cod: "COD-1", produto: "Camisa Polo", grupo: "Grupo Real Do Banco", cor: "Azul" }]);
 
     const { classificarProdutoEmLoteAction } = await import("../classificacao-actions");
     await classificarProdutoEmLoteAction(formDataComCods("Camisa Polo", ["COD-1"]));
@@ -102,7 +106,7 @@ describe("classificarProdutoEmLoteAction — segurança e integridade", () => {
   });
 
   it("não grava NADA quando nenhum cod submetido realmente pertence ao produto informado (não deixa produto sem classificação parcial/errada)", async () => {
-    saleFindMany.mockResolvedValue([{ cod: "COD-X", produto: "Outro Produto Qualquer", grupo: "Outro" }]);
+    saleFindMany.mockResolvedValue([{ cod: "COD-X", produto: "Outro Produto Qualquer", grupo: "Outro", cor: "Azul" }]);
 
     const { classificarProdutoEmLoteAction } = await import("../classificacao-actions");
     await classificarProdutoEmLoteAction(formDataComCods("Camisa Polo", ["COD-X"]));
@@ -110,17 +114,19 @@ describe("classificarProdutoEmLoteAction — segurança e integridade", () => {
     expect(classificacaoProdutoUpsert).not.toHaveBeenCalled();
   });
 
-  it("mesma decisão (tipoCompra/status/possibilidade) é aplicada a TODOS os cods válidos do produto — nenhum fica com valor diferente", async () => {
+  it("2 tamanhos da MESMA cor + 1 tamanho de OUTRA cor -> 1 upsert por cor distinta (2 upserts, não 3), mesma decisão nos dois", async () => {
     saleFindMany.mockResolvedValue([
-      { cod: "COD-AZUL-P", produto: "Camisa Polo", grupo: "Polos" },
-      { cod: "COD-AZUL-M", produto: "Camisa Polo", grupo: "Polos" },
-      { cod: "COD-VERMELHO-P", produto: "Camisa Polo", grupo: "Polos" },
+      { cod: "COD-AZUL-P", produto: "Camisa Polo", grupo: "Polos", cor: "Azul" },
+      { cod: "COD-AZUL-M", produto: "Camisa Polo", grupo: "Polos", cor: "Azul" },
+      { cod: "COD-VERMELHO-P", produto: "Camisa Polo", grupo: "Polos", cor: "Vermelho" },
     ]);
 
     const { classificarProdutoEmLoteAction } = await import("../classificacao-actions");
     await classificarProdutoEmLoteAction(formDataComCods("Camisa Polo", ["COD-AZUL-P", "COD-AZUL-M", "COD-VERMELHO-P"], { tipoCompra: "DROP" }));
 
-    expect(classificacaoProdutoUpsert).toHaveBeenCalledTimes(3);
+    expect(classificacaoProdutoUpsert).toHaveBeenCalledTimes(2);
+    const produtoCors = classificacaoProdutoUpsert.mock.calls.map((c) => (c[0] as { create: { produtoCor: string } }).create.produtoCor).sort();
+    expect(produtoCors).toEqual(["Camisa Polo::Azul", "Camisa Polo::Vermelho"]);
     for (const call of classificacaoProdutoUpsert.mock.calls) {
       const create = (call[0] as { create: { tipoCompra: string; produto: string } }).create;
       expect(create.tipoCompra).toBe("DROP");
@@ -143,16 +149,16 @@ describe("classificarProdutoEmLoteAction — segurança e integridade", () => {
     vi.doMock("@/lib/auth", () => ({ getSessionUser: vi.fn(async () => sessionUser) }));
   });
 
-  it("preserva histórico de classificação: quando o cod JÁ tinha classificação diferente, grava diff em classificacaoProdutoHistorico (não apaga o que havia antes)", async () => {
-    saleFindMany.mockResolvedValue([{ cod: "COD-1", produto: "Camisa Polo", grupo: "Polos" }]);
-    classificacaoProdutoFindMany.mockResolvedValue([{ cod: "COD-1" }]);
+  it("preserva histórico de classificação: quando o produto+cor JÁ tinha classificação diferente, grava diff em classificacaoProdutoHistorico (não apaga o que havia antes)", async () => {
+    saleFindMany.mockResolvedValue([{ cod: "COD-1", produto: "Camisa Polo", grupo: "Polos", cor: "Azul" }]);
+    classificacaoProdutoFindMany.mockResolvedValue([{ produtoCor: "Camisa Polo::Azul" }]);
     classificacaoProdutoFindUnique.mockResolvedValue({
-      cod: "COD-1", produto: "Camisa Polo", grupo: "Polos", colecao: null,
+      id: "classif-1", produto: "Camisa Polo", cor: "Azul", produtoCor: "Camisa Polo::Azul", grupo: "Polos", colecao: null,
       tipoCompra: "DROP", statusComercial: "ATIVO", possibilidadeReposicao: "SIM",
       dataLancamento: null, dataEncerramentoPrevista: null, orcamentoDrop: null, observacoes: null,
     });
     classificacaoProdutoUpsert.mockResolvedValue({
-      id: "classif-1", cod: "COD-1", produto: "Camisa Polo", grupo: "Polos", colecao: null,
+      id: "classif-1", produto: "Camisa Polo", cor: "Azul", produtoCor: "Camisa Polo::Azul", grupo: "Polos", colecao: null,
       tipoCompra: "BEST_SELLER", statusComercial: "ATIVO", possibilidadeReposicao: "SIM",
       dataLancamento: null, dataEncerramentoPrevista: null, orcamentoDrop: null, observacoes: null,
     });
@@ -168,9 +174,9 @@ describe("classificarProdutoEmLoteAction — segurança e integridade", () => {
   // Decisão do Rodrigo (2026-11-19): dataLancamento obrigatória daqui pra frente, só pra
   // classificação NOVA — nunca retroagindo aos cods já classificados sem essa data.
   describe("obrigatoriedade de dataLancamento (daqui pra frente, sem retroagir)", () => {
-    it("rejeita o lote inteiro quando há cod NOVO (sem classificação ainda) e dataLancamento não foi informada — nenhum upsert acontece", async () => {
-      saleFindMany.mockResolvedValue([{ cod: "COD-1", produto: "Camisa Polo", grupo: "Polos" }]);
-      classificacaoProdutoFindMany.mockResolvedValue([]); // COD-1 não tem classificação ainda
+    it("rejeita o lote inteiro quando há cor NOVA (sem classificação ainda) e dataLancamento não foi informada — nenhum upsert acontece", async () => {
+      saleFindMany.mockResolvedValue([{ cod: "COD-1", produto: "Camisa Polo", grupo: "Polos", cor: "Azul" }]);
+      classificacaoProdutoFindMany.mockResolvedValue([]); // produto+cor não tem classificação ainda
 
       const { classificarProdutoEmLoteAction } = await import("../classificacao-actions");
       await classificarProdutoEmLoteAction(formDataComCods("Camisa Polo", ["COD-1"], { dataLancamento: "" }));
@@ -178,15 +184,15 @@ describe("classificarProdutoEmLoteAction — segurança e integridade", () => {
       expect(classificacaoProdutoUpsert).not.toHaveBeenCalled();
     });
 
-    it("permite reclassificar SEM dataLancamento quando TODOS os cods do lote já têm classificação existente (edição, não criação)", async () => {
-      saleFindMany.mockResolvedValue([{ cod: "COD-1", produto: "Camisa Polo", grupo: "Polos" }]);
-      classificacaoProdutoFindMany.mockResolvedValue([{ cod: "COD-1" }]); // já existe
+    it("permite reclassificar SEM dataLancamento quando TODAS as cores do lote já têm classificação existente (edição, não criação)", async () => {
+      saleFindMany.mockResolvedValue([{ cod: "COD-1", produto: "Camisa Polo", grupo: "Polos", cor: "Azul" }]);
+      classificacaoProdutoFindMany.mockResolvedValue([{ produtoCor: "Camisa Polo::Azul" }]); // já existe
       classificacaoProdutoFindUnique.mockResolvedValue({
-        cod: "COD-1", produto: "Camisa Polo", grupo: "Polos", colecao: null,
+        produto: "Camisa Polo", cor: "Azul", produtoCor: "Camisa Polo::Azul", grupo: "Polos", colecao: null,
         tipoCompra: "DROP", statusComercial: "ATIVO", possibilidadeReposicao: "SIM",
         dataLancamento: null, dataEncerramentoPrevista: null, orcamentoDrop: null, observacoes: null,
       });
-      classificacaoProdutoUpsert.mockResolvedValue({ id: "cls-1", cod: "COD-1" });
+      classificacaoProdutoUpsert.mockResolvedValue({ id: "cls-1", produtoCor: "Camisa Polo::Azul" });
 
       const { classificarProdutoEmLoteAction } = await import("../classificacao-actions");
       await classificarProdutoEmLoteAction(formDataComCods("Camisa Polo", ["COD-1"], { tipoCompra: "BEST_SELLER", dataLancamento: "" }));
@@ -194,12 +200,12 @@ describe("classificarProdutoEmLoteAction — segurança e integridade", () => {
       expect(classificacaoProdutoUpsert).toHaveBeenCalledTimes(1);
     });
 
-    it("lote MISTO (1 cod já classificado + 1 cod novo) sem dataLancamento é rejeitado por completo — nenhum dos dois é gravado", async () => {
+    it("lote MISTO (1 cor já classificada + 1 cor nova) sem dataLancamento é rejeitado por completo — nenhuma das duas é gravada", async () => {
       saleFindMany.mockResolvedValue([
-        { cod: "COD-JA-EXISTE", produto: "Camisa Polo", grupo: "Polos" },
-        { cod: "COD-NOVO", produto: "Camisa Polo", grupo: "Polos" },
+        { cod: "COD-JA-EXISTE", produto: "Camisa Polo", grupo: "Polos", cor: "Azul" },
+        { cod: "COD-NOVO", produto: "Camisa Polo", grupo: "Polos", cor: "Vermelho" },
       ]);
-      classificacaoProdutoFindMany.mockResolvedValue([{ cod: "COD-JA-EXISTE" }]); // COD-NOVO não está aqui
+      classificacaoProdutoFindMany.mockResolvedValue([{ produtoCor: "Camisa Polo::Azul" }]); // "Camisa Polo::Vermelho" não está aqui
 
       const { classificarProdutoEmLoteAction } = await import("../classificacao-actions");
       await classificarProdutoEmLoteAction(formDataComCods("Camisa Polo", ["COD-JA-EXISTE", "COD-NOVO"], { dataLancamento: "" }));

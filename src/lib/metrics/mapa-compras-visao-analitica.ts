@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { TipoCompraProduto } from "@prisma/client";
-import { COLECAO_BEST_SELLER } from "./reposicao-bestseller-consolidada";
+import { getClassificacaoPorCods, resolverTipoCompraEfetivo } from "./compras-inteligencia";
 
 // Visão Analítica do Mapa de Compras (evolução de 2026-11-27, seção 5 do briefing) — análise da
 // GRADE de tamanho pro recorte filtrado (grupo/produto/Best Seller/loja/tamanho/período). Grão é
@@ -100,8 +100,11 @@ export async function getVisaoAnaliticaMapaCompras(filtro: VisaoAnaliticaFiltro 
   const cods = [...new Set(stockRows.map((s) => s.cod))];
   const metaPorCod = new Map(stockRows.map((s) => [s.cod, s]));
 
+  // Classificação manual via getClassificacaoPorCods (compras-inteligencia.ts) — ClassificacaoProduto
+  // é por produto+cor desde 2026-11-19/23 (sem `cod`), essa função resolve a cor real de cada cod
+  // por fora e devolve um Map<cod, ClassificacaoProduto>, mesma fonte usada em distribuicao-estoque.ts.
   const [classificacoesManuais, metasRows, vendasRows, devolucaoRows] = await Promise.all([
-    prisma.classificacaoProduto.findMany({ where: { cod: { in: cods } }, select: { cod: true, tipoCompra: true } }),
+    getClassificacaoPorCods(cods),
     prisma.coberturaMeta.findMany(),
     prisma.sale.groupBy({
       by: ["cod", "tamanho"],
@@ -115,14 +118,13 @@ export async function getVisaoAnaliticaMapaCompras(filtro: VisaoAnaliticaFiltro 
     }),
   ]);
 
-  const tipoCompraManualPorCod = new Map(classificacoesManuais.map((c) => [c.cod, c.tipoCompra]));
+  const tipoCompraManualPorCod = new Map([...classificacoesManuais.entries()].map(([cod, c]) => [cod, c.tipoCompra]));
   const coberturaMesesPorGrupo = new Map(metasRows.map((m) => [m.grupo, m.mesesCobertura]));
 
-  function resolverTipoCompraEfetivo(cod: string): TipoCompraProduto | null {
-    const manual = tipoCompraManualPorCod.get(cod);
-    if (manual != null) return manual;
-    const meta = metaPorCod.get(cod);
-    return meta?.colecao === COLECAO_BEST_SELLER ? TipoCompraProduto.BEST_SELLER : null;
+  // Regra de precedência única (mesma de distribuicao-estoque.ts/compras-inteligencia.ts): manual
+  // sobrescreve quando existe; na ausência, colecao === "BESTSELLER" já qualifica.
+  function tipoCompraEfetivoDoCod(cod: string): TipoCompraProduto | null {
+    return resolverTipoCompraEfetivo(tipoCompraManualPorCod.get(cod) ?? null, metaPorCod.get(cod)?.colecao ?? null);
   }
 
   // Filtro de Best Seller/Não — aplicado nos CODS considerados a partir daqui (vendas, estoque,
@@ -130,7 +132,7 @@ export async function getVisaoAnaliticaMapaCompras(filtro: VisaoAnaliticaFiltro 
   const codsNoFiltroBs = new Set(
     cods.filter((cod) => {
       if ((filtro.bestSeller ?? "todos") === "todos") return true;
-      const tipo = resolverTipoCompraEfetivo(cod);
+      const tipo = tipoCompraEfetivoDoCod(cod);
       return filtro.bestSeller === "bs" ? tipo === TipoCompraProduto.BEST_SELLER : tipo !== TipoCompraProduto.BEST_SELLER;
     })
   );
@@ -197,7 +199,7 @@ export async function getVisaoAnaliticaMapaCompras(filtro: VisaoAnaliticaFiltro 
   // Best Seller vs Não — mesma grade de tamanho, mas sempre as 2 curvas lado a lado,
   // independente do filtro de Classificação selecionado (senão sumiria uma das 2 linhas do
   // gráfico quando o usuário filtra só por "Best Seller", por exemplo).
-  const codsBs = new Set(cods.filter((c) => resolverTipoCompraEfetivo(c) === TipoCompraProduto.BEST_SELLER));
+  const codsBs = new Set(cods.filter((c) => tipoCompraEfetivoDoCod(c) === TipoCompraProduto.BEST_SELLER));
   function somarPorGrupoBs(rows: { cod: string; tamanho: string | null; _sum: { quantidade: number | null } }[], noGrupo: (cod: string) => boolean) {
     const m = new Map<string, number>();
     for (const r of rows) {

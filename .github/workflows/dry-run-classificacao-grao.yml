@@ -1,7 +1,20 @@
 name: Dry-run migracao classificacao produto+cor
 
+# ATENCAO: DATABASE_URL (secret) deste workflow aponta pro Neon de PRODUCAO (ver CLAUDE.md,
+# "Ambiente de banco de dados") — por isso o input de apply exige uma frase de confirmacao
+# especifica, nao so a palavra "apply". Incidente real em 2026-11-24/25: um dispatch anterior
+# aplicou de verdade contra producao, perdendo cor/produtoCor de 6 linhas (recuperado via Neon
+# point-in-time restore). O script (scripts/backfill-classificacao-produto-cor.ts) tem uma
+# segunda trava independente que exige a MESMA frase via variavel de ambiente — mesmo que este
+# workflow seja alterado ou chamado de outro lugar, o script sozinho ja recusa aplicar em
+# producao sem ela.
 on:
   workflow_dispatch:
+    inputs:
+      confirmar_apply_producao:
+        description: "Dry-run por padrao (seguro). Pra aplicar de verdade em PRODUCAO, digite exatamente: sim-aplicar-raise-grao-classificacao-em-producao"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -17,7 +30,13 @@ jobs:
           node-version: "22"
           cache: npm
       - run: npm ci
-      - name: Dry run (so leitura, nunca escreve)
-        run: npx tsx scripts/backfill-classificacao-produto-cor.ts
+      - name: Rodar migracao (dry-run por padrao)
+        run: |
+          if [ "${{ github.event.inputs.confirmar_apply_producao }}" = "sim-aplicar-raise-grao-classificacao-em-producao" ]; then
+            npx tsx scripts/backfill-classificacao-produto-cor.ts --apply
+          else
+            npx tsx scripts/backfill-classificacao-produto-cor.ts
+          fi
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          CONFIRMAR_APPLY_PRODUCAO: ${{ github.event.inputs.confirmar_apply_producao }}

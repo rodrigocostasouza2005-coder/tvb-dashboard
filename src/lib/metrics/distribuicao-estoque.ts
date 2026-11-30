@@ -9,7 +9,7 @@ import {
   type PosicoesEstoque,
 } from "./core";
 import { matchMinimumRule } from "./estoque";
-import { getPedidosEmAbertoPorCod, resolverTipoCompraEfetivo } from "./compras-inteligencia";
+import { getPedidosEmAbertoPorCod, resolverTipoCompraEfetivo, getClassificacaoPorCods } from "./compras-inteligencia";
 
 // ---------------------------------------------------------------------------
 // AGENTE DE INTELIGÊNCIA DE DISTRIBUIÇÃO DE ESTOQUE
@@ -1366,16 +1366,18 @@ async function montarComparacaoSemCache(filters: ComparacaoFiltro): Promise<Comp
     }),
     prisma.stockMinimumRule.findMany(),
     // Classificação manual já cadastrada — nunca inferida de venda/estoque aqui (ver
-    // ClassificacaoProduto no schema: produto sem linha nunca herda BEST_SELLER só por vender
-    // muito). CORREÇÃO (2026-11-25, achado 1 da auditoria pós-incidente): este comentário dizia
-    // "nunca inferida", mas isso tornava um Best Seller REAL (colecao === "BESTSELLER" em
-    // StockSnapshot, fonte já usada por getRecomendacoesBestSeller/reposicao-bestseller-
-    // consolidada desde 2026-11-23) invisível aqui sempre que não tinha linha manual em
+    // ClassificacaoProduto no schema: produto+cor sem linha fica "desconhecido", nunca herda
+    // BEST_SELLER só por vender muito). CORREÇÃO (2026-11-25, achado 1 da auditoria pós-incidente):
+    // este comentário dizia "nunca inferida", mas isso tornava um Best Seller REAL (colecao ===
+    // "BESTSELLER" em StockSnapshot, fonte já usada por getRecomendacoesBestSeller/reposicao-
+    // bestseller-consolidada desde 2026-11-23) invisível aqui sempre que não tinha linha manual em
     // ClassificacaoProduto — o mesmo produto aparecia como Best Seller num painel e "sem
     // classificação" neste motor de Distribuição. A regra agora é resolverTipoCompraEfetivo
     // (compras-inteligencia.ts): manual sobrescreve quando existe, colecao decide na ausência —
     // nunca inferida por VOLUME de venda, só por colecao, que é dado de catálogo, não de giro.
-    prisma.classificacaoProduto.findMany({ where: { cod: { in: cods } }, select: { cod: true, tipoCompra: true } }),
+    // getClassificacaoPorCods resolve a cor real de cada cod por fora (grão de ClassificacaoProduto
+    // é produto+cor desde 2026-11-19, não mais `cod`) e devolve um Map<cod, ClassificacaoProduto>.
+    getClassificacaoPorCods(cods),
     // Correção "estoque_parado" vs. "lancamento_recente" (ver diagnosticarVariante/
     // calcularRecemLancado acima): histórico COMPLETO de venda por cod, sem filtro de data — é o
     // mesmo tipo de query (_min sem janela) que planejamento-estoque.ts já usa por produto pra
@@ -1393,7 +1395,7 @@ async function montarComparacaoSemCache(filters: ComparacaoFiltro): Promise<Comp
     }),
   ]);
 
-  const tipoCompraPorCod = new Map(classificacoes.map((c) => [c.cod, c.tipoCompra]));
+  const tipoCompraPorCod = new Map([...classificacoes.entries()].map(([cod, c]) => [cod, c.tipoCompra]));
   const primeiraVendaPorCod = new Map(primeirasVendas.map((r) => [r.cod, r._min.saleDate]));
   const primeiraProducaoPorCod = new Map(primeirasProducoes.map((r) => [r.cod, r._min.dataFinalizacaoProducao]));
   const recemLancadoPorCod = new Map(

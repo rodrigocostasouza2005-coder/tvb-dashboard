@@ -51,14 +51,17 @@ describe("getVisaoConsolidadaCompras", () => {
     // Seller (correção de 2026-11-23, revisão do PR #119 — ver comentário em
     // compras-inteligencia.ts) — só o ramo DROP (que depende de dataLancamento/
     // dataEncerramentoPrevista/possibilidadeReposicao/orcamentoDrop, dado genuinamente manual sem
-    // equivalente em colecao) continua vindo de ClassificacaoProduto aqui.
+    // equivalente em colecao) continua vindo de ClassificacaoProduto aqui. ClassificacaoProduto é
+    // por produto+cor desde 2026-11-19/23 (sem `cod`) — getRecomendacoesDrop expande a linha pros
+    // cods reais via Sale/StockSnapshot (ver saleFindMany/stockSnapshotFindMany abaixo).
     classificacaoFindMany.mockImplementation((args: { where?: { tipoCompra?: TipoCompraProduto }; select?: unknown }) => {
-      if (args.select) return Promise.resolve([]); // fila de revisão: nenhum produto classificado pendente neste teste
+      // fila de revisão: BS-1/DROP-1 já classificados (produto+cor), nenhum outro pendente.
+      if (args.select) return Promise.resolve([{ produtoCor: "Camiseta Azul::Azul" }, { produtoCor: "Bermuda Drop Verão::Verde" }]);
       if (args.where?.tipoCompra === TipoCompraProduto.DROP) {
         return Promise.resolve([
           {
-            cod: "DROP-1",
             produto: "Bermuda Drop Verão",
+            cor: "Verde",
             grupo: "Bermudas",
             colecao: "Drop Verão 26",
             tipoCompra: TipoCompraProduto.DROP,
@@ -73,14 +76,23 @@ describe("getVisaoConsolidadaCompras", () => {
       return Promise.resolve([]);
     });
 
-    saleFindMany.mockResolvedValue([]);
-    // Best Seller agora vem de StockSnapshot.colecao === "BESTSELLER" (mesma fonte já usada e
-    // validada em reposicao-bestseller-consolidada.ts). O MESMO prisma.stockSnapshot.findMany
-    // também é usado por getFilaRevisaoClassificacao (where.quantidadeDisponivel.gt) — precisa
-    // distinguir pelas duas formas de `where` reais, nunca um mock único cego.
-    stockSnapshotFindMany.mockImplementation((args: { where?: { colecao?: string; quantidadeDisponivel?: unknown } }) => {
+    // Fonte real de cod<->produto+cor pra expansão do Drop (resolverCodsPorProdutoCor /
+    // expandirClassificacoesParaCods) E pra fila de revisão (getFilaRevisaoClassificacao) — mesma
+    // função mockada serve os dois usos.
+    saleFindMany.mockResolvedValue([
+      { cod: "BS-1", produto: "Camiseta Azul", grupo: "Camisetas", colecao: null, cor: "Azul" },
+      { cod: "DROP-1", produto: "Bermuda Drop Verão", grupo: "Bermudas", colecao: "Drop Verão 26", cor: "Verde" },
+    ]);
+    // Best Seller vem de StockSnapshot.colecao === "BESTSELLER" (mesma fonte já usada e validada
+    // em reposicao-bestseller-consolidada.ts). O MESMO prisma.stockSnapshot.findMany também serve
+    // a expansão produto+cor do Drop (where.produto) e a fila de revisão (where.quantidadeDisponivel.gt)
+    // — precisa distinguir pelas 3 formas de `where` reais, nunca um mock único cego.
+    stockSnapshotFindMany.mockImplementation((args: { where?: { colecao?: string; produto?: unknown; quantidadeDisponivel?: unknown } }) => {
       if (args.where?.colecao === "BESTSELLER") {
         return Promise.resolve([{ cod: "BS-1", produto: "Camiseta Azul", grupo: "Camisetas" }]);
+      }
+      if (args.where?.produto) {
+        return Promise.resolve([{ cod: "DROP-1", produto: "Bermuda Drop Verão", cor: "Verde" }]);
       }
       return Promise.resolve([]); // fila de revisão: nenhum produto pendente por padrão neste cenário
     });

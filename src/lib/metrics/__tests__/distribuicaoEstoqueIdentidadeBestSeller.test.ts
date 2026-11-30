@@ -12,6 +12,7 @@ import { TipoCompraProduto } from "@prisma/client";
 
 const storeFindMany = vi.fn();
 const saleGroupBy = vi.fn();
+const saleFindMany = vi.fn();
 const returnGroupBy = vi.fn();
 const stockSnapshotFindMany = vi.fn();
 const stockMinimumRuleFindMany = vi.fn();
@@ -21,7 +22,7 @@ const productionOrderGroupBy = vi.fn();
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     store: { findMany: (...a: unknown[]) => storeFindMany(...a) },
-    sale: { groupBy: (...a: unknown[]) => saleGroupBy(...a) },
+    sale: { groupBy: (...a: unknown[]) => saleGroupBy(...a), findMany: (...a: unknown[]) => saleFindMany(...a) },
     // Líquida de devolução (achado 1, auditoria 2026-11-26) — [] em todo teste deste arquivo
     // (nenhum cenário aqui testa devolução, só identidade Best Seller), preserva o número bruto
     // já esperado.
@@ -80,12 +81,15 @@ describe("distribuicao-estoque (camada de dados) — identidade Best Seller inte
       return Promise.resolve([]);
     });
     returnGroupBy.mockReset().mockResolvedValue([]); // sem devolução em nenhum cenário deste arquivo
+    saleFindMany.mockReset().mockResolvedValue([]); // sem venda cadastrada — cor/produto vêm só de StockSnapshot aqui
 
     stockSnapshotFindMany.mockReset().mockImplementation((args: { distinct?: string[] }) => {
       const cods = [COD_BS_MANUAL, COD_BS_COLECAO, COD_DROP_SAZONAL, COD_MANUAL_OVERRIDE];
       if (args.distinct) {
-        // Query de `cor` (distinct por cod) — sem cor cadastrada, irrelevante aqui.
-        return Promise.resolve(cods.map((cod) => ({ cod, cor: null })));
+        // Query de `cor` (distinct por cod, ver resolverProdutoCorPorCod em compras-inteligencia.ts
+        // — precisa de produto/grupo/cor reais pra resolver produto+cor de cada cod). Sem cor
+        // cadastrada nestes cenários (irrelevante pro que este teste cobre).
+        return Promise.resolve(cods.map((cod) => ({ cod, produto: `Produto ${cod}`, grupo: "Grupo X", cor: null })));
       }
       // latestStockSnapshots — 1 posição (store-a) por cod, com a colecao real de cada cenário.
       return Promise.resolve([
@@ -98,10 +102,12 @@ describe("distribuicao-estoque (camada de dados) — identidade Best Seller inte
 
     stockMinimumRuleFindMany.mockReset().mockResolvedValue([]);
     // Classificação manual existe SÓ pra 2 dos 4 cods — os outros 2 não têm nenhuma linha em
-    // ClassificacaoProduto, exatamente o cenário real do incidente.
+    // ClassificacaoProduto, exatamente o cenário real do incidente. ClassificacaoProduto é por
+    // produto+cor desde 2026-11-19/23 (sem `cod`) — getClassificacaoPorCods resolve a chave
+    // produto+cor de cada cod por fora (ver stockSnapshotFindMany acima, cor sempre null aqui).
     classificacaoProdutoFindMany.mockReset().mockResolvedValue([
-      { cod: COD_BS_MANUAL, tipoCompra: TipoCompraProduto.BEST_SELLER },
-      { cod: COD_MANUAL_OVERRIDE, tipoCompra: TipoCompraProduto.DROP },
+      { produtoCor: `Produto ${COD_BS_MANUAL}::`, tipoCompra: TipoCompraProduto.BEST_SELLER },
+      { produtoCor: `Produto ${COD_MANUAL_OVERRIDE}::`, tipoCompra: TipoCompraProduto.DROP },
     ]);
     productionOrderGroupBy.mockReset().mockResolvedValue([]);
   });
