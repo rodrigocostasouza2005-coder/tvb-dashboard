@@ -1,0 +1,23 @@
+name: Diagnostico temporario - Etapa 8 reconciliacao orfaos cd-atacado (somente leitura)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  diagnostico:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - name: Rodar diagnostico (somente leitura)
+        run: npx tsx scripts/diagnostico-orfaos-etapa8-cdatacado-temp.ts
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
