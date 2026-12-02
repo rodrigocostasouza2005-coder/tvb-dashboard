@@ -1315,7 +1315,7 @@ export function somarSeriesMapaCompras(series: MesMapaCompras[][], todosMeses: s
 }
 
 export async function getMapaDeComprasDetalhado(
-  filters: Pick<DashboardFilters, "grupoIn">
+  filters: Pick<DashboardFilters, "grupoIn" | "colecaoIn">
 ): Promise<MapaComprasGrupo[]> {
   const hojeBrasiliaStr = todayBrasiliaStr(new Date());
   const mesAtual = hojeBrasiliaStr.slice(0, 7);
@@ -1334,8 +1334,23 @@ export async function getMapaDeComprasDetalhado(
   const todosMeses = gerarListaMeses(MAPA_COMPRAS_INICIO, mesFim);
   const mesesPassados = todosMeses.filter((m) => m < mesAtual);
 
+  // colecao segue a MESMA regra de returnWhere()/saleWhere() (core.ts): Return passa colecao=null
+  // também (histórico de devolução anterior a 2026-09-14 nunca teve esse campo preenchido —
+  // excluir sem isso faz o mesmo bug que o Rodrigo achou e corrigiu lá: devolução some do líquido
+  // ao filtrar por coleção). Sale/ProductionOrder/Gift não têm esse gap histórico documentado,
+  // então filtram estrito.
+  const colecaoFiltroEstrito = filters.colecaoIn ? Prisma.sql`AND "colecao" = ANY(${filters.colecaoIn})` : Prisma.empty;
+  const colecaoFiltroComNull = filters.colecaoIn
+    ? Prisma.sql`AND ("colecao" = ANY(${filters.colecaoIn}) OR "colecao" IS NULL)`
+    : Prisma.empty;
   const grupoFiltro = Prisma.sql`
     ${filters.grupoIn ? Prisma.sql`AND "grupo" = ANY(${filters.grupoIn})` : Prisma.empty}
+    ${colecaoFiltroEstrito}
+    AND "grupo" != ALL(${MAPA_COMPRAS_GRUPOS_EXCLUIDOS})
+  `;
+  const grupoFiltroReturn = Prisma.sql`
+    ${filters.grupoIn ? Prisma.sql`AND "grupo" = ANY(${filters.grupoIn})` : Prisma.empty}
+    ${colecaoFiltroComNull}
     AND "grupo" != ALL(${MAPA_COMPRAS_GRUPOS_EXCLUIDOS})
   `;
 
@@ -1350,7 +1365,7 @@ export async function getMapaDeComprasDetalhado(
       prisma.$queryRaw<{ grupo: string; produto: string; mes: Date; unidades: bigint; receita: number }[]>`
       SELECT "grupo", "produto", DATE_TRUNC('month', ("returnDate" AT TIME ZONE 'UTC') AT TIME ZONE 'America/Sao_Paulo') AS mes, SUM("quantidade") AS unidades, SUM("valorTotal") AS receita
       FROM "Return"
-      WHERE "status" != 'Cancelada' AND "returnDate" >= ${inicioHistorico} AND "returnDate" < ${inicioMesAtual} AND "grupo" != '(sem grupo)' ${grupoFiltro}
+      WHERE "status" != 'Cancelada' AND "returnDate" >= ${inicioHistorico} AND "returnDate" < ${inicioMesAtual} AND "grupo" != '(sem grupo)' ${grupoFiltroReturn}
       GROUP BY "grupo", "produto", mes
     `,
       prisma.$queryRaw<{ grupo: string; produto: string; mes: Date; unidades: bigint }[]>`
@@ -1389,6 +1404,7 @@ export async function getMapaDeComprasDetalhado(
             notIn: ["(sem grupo)", ...MAPA_COMPRAS_GRUPOS_EXCLUIDOS],
             ...(filters.grupoIn ? { in: filters.grupoIn } : {}),
           },
+          ...(filters.colecaoIn ? { colecao: { in: filters.colecaoIn } } : {}),
         },
         _sum: { quantidadeDisponivel: true },
       }),

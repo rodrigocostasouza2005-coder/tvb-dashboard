@@ -85,7 +85,7 @@ export default async function MapaComprasPage({ searchParams }: { searchParams: 
     distinctTamanhos,
     premissas,
   ] = await Promise.all([
-    getMapaDeComprasDetalhado({ grupoIn }),
+    getMapaDeComprasDetalhado({ grupoIn, colecaoIn }),
     getClassificacaoPorProduto(),
     getRecomendacoesBestSeller(comprasFiltro),
     getRecomendacoesDrop(comprasFiltro),
