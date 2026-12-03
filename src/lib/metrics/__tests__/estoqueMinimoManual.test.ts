@@ -28,6 +28,8 @@ vi.mock("../compras-inteligencia", () => ({
   getClassificacaoPorCods: (...a: unknown[]) => getClassificacaoPorCods(...a),
 }));
 
+const stockSnapshotFindFirst = vi.fn();
+
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     estoqueMinimoManual: {
@@ -37,6 +39,7 @@ vi.mock("@/lib/prisma", () => ({
     },
     estoqueMinimoManualHistorico: { create: (...a: unknown[]) => estoqueMinimoManualHistoricoCreate(...a) },
     productionOrder: { findMany: (...a: unknown[]) => productionOrderFindMany(...a) },
+    stockSnapshot: { findFirst: (...a: unknown[]) => stockSnapshotFindFirst(...a) },
   },
 }));
 
@@ -86,6 +89,38 @@ beforeEach(() => {
   estoqueMinimoManualFindUnique.mockReset().mockResolvedValue(null);
   estoqueMinimoManualUpsert.mockReset();
   estoqueMinimoManualHistoricoCreate.mockReset();
+  stockSnapshotFindFirst.mockReset().mockResolvedValue(null);
+});
+
+// Gate de escrita da aba Estoque Mínimo Manual · Best Seller (pedido do Rodrigo, 2026-12-03) —
+// ver uso em classificacao-actions.ts (atualizarEstoqueMinimoManualBestSellerAction).
+describe("codEhBestSeller (pura)", () => {
+  it("true só quando colecao é exatamente BESTSELLER", async () => {
+    const { codEhBestSeller } = await import("../estoque-minimo-manual");
+    expect(codEhBestSeller("BESTSELLER")).toBe(true);
+  });
+
+  it("false pra qualquer outra coleção, incluindo null e string parecida", async () => {
+    const { codEhBestSeller } = await import("../estoque-minimo-manual");
+    expect(codEhBestSeller(null)).toBe(false);
+    expect(codEhBestSeller("Drop1 Inverno.26")).toBe(false);
+    expect(codEhBestSeller("bestseller")).toBe(false); // case-sensitive, mesmo valor exato do DAPIC
+  });
+});
+
+describe("getColecaoDoCod (camada de dado)", () => {
+  it("devolve a colecao do StockSnapshot do cod", async () => {
+    stockSnapshotFindFirst.mockResolvedValue({ colecao: "BESTSELLER" });
+    const { getColecaoDoCod } = await import("../estoque-minimo-manual");
+    expect(await getColecaoDoCod("COD-1")).toBe("BESTSELLER");
+    expect(stockSnapshotFindFirst).toHaveBeenCalledWith({ where: { cod: "COD-1" }, select: { colecao: true } });
+  });
+
+  it("devolve null quando o cod não tem nenhuma linha em StockSnapshot", async () => {
+    stockSnapshotFindFirst.mockResolvedValue(null);
+    const { getColecaoDoCod } = await import("../estoque-minimo-manual");
+    expect(await getColecaoDoCod("COD-FANTASMA")).toBeNull();
+  });
 });
 
 describe("calcularNivelAlertaMinimoManual (pura)", () => {

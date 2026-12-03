@@ -11,6 +11,25 @@ import { getVendaMediaDiariaPorCod, getClassificacaoPorCods } from "./compras-in
 // calculado por getComparacaoCompleta e a venda consolidada já segura de getVendaMediaDiariaPorCod
 // (compras-inteligencia.ts), ambos intocados.
 
+// Mesma régua usada em toda a Inteligência de Compras/Distribuição pra decidir Best Seller sem
+// depender de ClassificacaoProduto (que é manual e pode nem existir pro cod) — ver comentário em
+// compras-inteligencia.ts/mapa-compras-visao-analitica.ts: colecao === "BESTSELLER" é dado de
+// catálogo (API), nunca inferido por volume de venda. Pura — testável sem Prisma.
+export function codEhBestSeller(colecao: string | null): boolean {
+  return colecao === "BESTSELLER";
+}
+
+// Camada de DADO pro gate de escrita da aba Estoque Mínimo Manual · Best Seller (pedido do
+// Rodrigo, 2026-12-03): confirma a coleção REAL do cod direto no StockSnapshot (mesma fonte de
+// verdade da listagem, getComparacaoCompleta → latestStockSnapshots), nunca via
+// ClassificacaoProduto (que tem histórico de drift de schema entre ambientes — ver
+// getClassificacaoPorCods, compras-inteligencia.ts). distinct por cod: um SKU pode ter linha em
+// mais de 1 loja, a coleção é a mesma em todas (dado de catálogo).
+export async function getColecaoDoCod(cod: string): Promise<string | null> {
+  const row = await prisma.stockSnapshot.findFirst({ where: { cod }, select: { colecao: true } });
+  return row?.colecao ?? null;
+}
+
 export type NivelAlertaMinimoManual = "CRITICO" | "ATENCAO" | "NORMAL" | "SEM_MINIMO_DEFINIDO";
 
 export type ItemMinimoManual = {

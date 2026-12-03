@@ -1,4 +1,5 @@
 import type { ItemMinimoManual } from "@/lib/metrics";
+import { atualizarEstoqueMinimoManualBestSellerAction } from "../mapa-compras/classificacao-actions";
 import { formatNumero, NivelBadge, NIVEL_COR } from "./format";
 import { MinimoManualForm } from "./forms";
 
@@ -112,6 +113,7 @@ function ProdutoGrupo({ grupo, podeEditar }: { grupo: ProdutoAgregado; podeEdita
                   cod={item.cod}
                   minimoDefinido={item.minimoDefinido}
                   velocidadeDiariaConsolidada={item.velocidadeDiariaConsolidada}
+                  action={atualizarEstoqueMinimoManualBestSellerAction}
                 />
               ) : (
                 <span>Mínimo: {item.minimoDefinido != null ? formatNumero(item.minimoDefinido) : "—"}</span>

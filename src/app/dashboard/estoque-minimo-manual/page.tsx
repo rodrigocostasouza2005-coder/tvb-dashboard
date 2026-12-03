@@ -13,8 +13,16 @@ const BASE_PATH = "/dashboard/estoque-minimo-manual";
 // Estoque Mínimo MANUAL por SKU (pedido do Rodrigo, 2026-11-18 — generaliza
 // docs/planejamento-inteligente-estoque.md §19, que começou restrito a Best Seller). Mesmo padrão
 // de sessão/permissão de estoque-minimo/page.tsx (StockMinimumRule, OUTRA tela, por LOJA
-// individual — este aqui é da EMPRESA, por cod = produto+cor+tamanho, somando todas as posições,
-// e vale pra QUALQUER SKU — classificado como Best Seller/Drop ou não).
+// individual — este aqui é da EMPRESA, por cod = produto+cor+tamanho, somando todas as posições).
+//
+// Restrito de volta a Best Seller (pedido do Rodrigo, 2026-12-03) — mas SÓ nesta página/aba.
+// getEstoqueMinimoManual(ComparacaoFiltro) continua genérica de propósito: Planejamento de
+// Estoque (aba-reposicao.tsx, reposicao-bestseller.tsx) chama o mesmo motor sem essa restrição e
+// não deve ser tocado. colecaoIn: ["BESTSELLER"] é forçado aqui no servidor (nunca lido de
+// searchParams) — não existe nem nunca existiu um controle de Coleção nesta página pra alguém
+// trocar, então não há "outras opções" pra remover nem parâmetro de URL pra normalizar; a proteção
+// é só não oferecer o parâmetro, e filtrar direto na camada de dado (latestStockSnapshots, via
+// getComparacaoCompleta), nunca um filtro client-side depois de buscar tudo.
 //
 // Redesenho (2026-11-24, achado real: Rodrigo não conseguia achar onde editar o mínimo) — antes
 // exigia clicar num produto, navegar via querystring ?produto=, e rolar até uma tabela de detalhe
@@ -40,6 +48,7 @@ export default async function EstoqueMinimoManualPage({
 
   const filtro = {
     grupoIn: grupoRestricao,
+    colecaoIn: ["BESTSELLER"],
     tamanhoIn: tamanhoFiltro.length > 0 ? tamanhoFiltro : undefined,
     busca: busca.trim() || undefined,
     storeIdsPermitidas: allowedStores,
@@ -58,13 +67,17 @@ export default async function EstoqueMinimoManualPage({
 
   return (
     <div>
-      <h1 className="mb-1 text-lg font-semibold">Estoque Mínimo Manual</h1>
+      <h1 className="mb-1 text-lg font-semibold">
+        Estoque Mínimo Manual <span className="font-normal text-[var(--text-muted)]">· Best Seller</span>
+      </h1>
       <p className="mb-4 max-w-4xl text-sm text-[var(--text-secondary)]">
         Mínimo que a <strong>empresa</strong> decidiu manter de cada SKU (produto+cor+tamanho), somando TODAS as
         lojas + CD/Site — nunca avaliado loja a loja, e um SKU com sobra nunca compensa outro em falta (ex: 272
-        unidades do tamanho 42 não cobrem o 36 ter só 34). Vale pra qualquer SKU — Best Seller, Drop ou sem
-        classificação — o valor é sempre definido manualmente por você, nunca estimado pelo sistema. Não é a mesma
-        coisa que a aba &quot;Estoque Mínimo&quot; existente (aquela é por loja individual, não da empresa toda).
+        unidades do tamanho 42 não cobrem o 36 ter só 34). Restrita exclusivamente a produtos{" "}
+        <strong>Best Seller</strong> (coleção = BESTSELLER) — nenhum outro SKU aparece aqui, nem na listagem, nem
+        nos cálculos, nem como alvo de edição. O valor é sempre definido manualmente por você, nunca estimado pelo
+        sistema. Não é a mesma coisa que a aba &quot;Estoque Mínimo&quot; existente (aquela é por loja individual, não
+        da empresa toda) — e a classificação Best Seller aqui NUNCA é alterada, só lida.
         {podeEditar && (
           <> <strong>Clique num produto abaixo pra abrir e editar o mínimo de cada tamanho direto na linha.</strong></>
         )}

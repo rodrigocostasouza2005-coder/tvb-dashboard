@@ -19,17 +19,22 @@ export function MinimoManualForm({
   cod,
   minimoDefinido,
   velocidadeDiariaConsolidada,
+  action = atualizarEstoqueMinimoManualAction,
 }: {
   cod: string;
   minimoDefinido: number | null;
   velocidadeDiariaConsolidada: number;
+  // Permite ao chamador trocar a action (ex: estoque-minimo-manual/produtos-table.tsx usa uma
+  // variante com gate de Best Seller) — default é a mesma action de sempre, usada em
+  // planejamento-estoque/aba-reposicao.tsx e reposicao-bestseller.tsx, intocada.
+  action?: (formData: FormData) => void | Promise<void>;
 }) {
   const [dias, setDias] = useState(30);
   const sugestao = Math.round(velocidadeDiariaConsolidada * dias);
 
   return (
     <div className="flex flex-wrap items-center gap-2">
-      <form action={atualizarEstoqueMinimoManualAction} className="flex items-center gap-1.5">
+      <form action={action} className="flex items-center gap-1.5">
         <input type="hidden" name="cod" value={cod} />
         <input
           type="number"
