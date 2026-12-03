@@ -163,7 +163,11 @@ export async function getPromotionResultadoReal(params: {
   const where: Prisma.SaleWhereInput = { AND: conditions };
   const [agg, pedidosDistintos] = await Promise.all([
     prisma.sale.aggregate({ where, _sum: { valorTotalLiquido: true, quantidade: true } }),
-    prisma.sale.findMany({ where, select: { dapicVendaId: true }, distinct: ["dapicVendaId"] }),
+    // distinct por storeId+dapicVendaId: esse campo só é único JUNTO com storeId
+    // (@@unique([storeId, dapicVendaId, itemIndex]) em Sale) — sem storeIds no filtro (ou com mais
+    // de 1 loja), 2 pedidos de lojas diferentes com o mesmo número colapsavam em 1 (mesmo bug
+    // achado e corrigido em getAtacadoVendas, atacado.ts).
+    prisma.sale.findMany({ where, select: { storeId: true, dapicVendaId: true }, distinct: ["storeId", "dapicVendaId"] }),
   ]);
 
   return {

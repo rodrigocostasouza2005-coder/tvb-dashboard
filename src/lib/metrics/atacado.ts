@@ -197,7 +197,15 @@ export async function getAtacadoVendas(filters: DashboardFilters) {
     }),
   ]);
 
-  const pedidos = await prisma.sale.findMany({ where, select: { dapicVendaId: true }, distinct: ["dapicVendaId"] }).then(r => r.length);
+  // distinct por storeId+dapicVendaId, não só dapicVendaId: esse campo só é único JUNTO com
+  // storeId (@@unique([storeId, dapicVendaId, itemIndex]) em Sale) — Atacado soma 2 lojas
+  // (CD+ATACADO, ver getSiteAtacadoStoreIds), e um mesmo número de dapicVendaId pode calhar de
+  // existir nas duas (confirmado real entre Sale/Return no canal cd-atacado, Etapa 8 2026-12-02).
+  // Sem storeId no distinct, 2 pedidos diferentes colapsavam em 1, subcontando "Pedidos" e
+  // inflando o Ticket Médio.
+  const pedidos = await prisma.sale
+    .findMany({ where, select: { storeId: true, dapicVendaId: true }, distinct: ["storeId", "dapicVendaId"] })
+    .then(r => r.length);
 
   const receita = agg._sum.valorTotalLiquido ?? 0;
   const unidades = agg._sum.quantidade ?? 0;
