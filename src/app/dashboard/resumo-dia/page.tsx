@@ -46,7 +46,7 @@ export default async function ResumoDiaPage({
   const [resumo, maisVendidos, produtosParados, stores] = await Promise.all([
     getVendasHojeComComparacao(filters, 14, dataRef),
     getMaisVendidosSemana(filters, 10, dataRef),
-    getTopParaIncentivar(30, 10, storeIds),
+    getTopParaIncentivar(30, 10, storeIds, grupoIn),
     isAdmin ? getAllStores(allowedStores) : Promise.resolve([]),
   ]);
 

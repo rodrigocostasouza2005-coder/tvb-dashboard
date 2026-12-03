@@ -1151,7 +1151,7 @@ export type DailyProdutoPoint = {
 // mês pra dia a pedido do Rodrigo logo em seguida). Mesmo padrão de getSalesByDayPerStore, mas
 // filtrado por produto e já líquido (desconta devolução por dia).
 export async function getDailySalesByProduto(
-  filters: Pick<DashboardFilters, "storeIds" | "marcas" | "tabelasPreco" | "grupoIn" | "from" | "to">,
+  filters: Pick<DashboardFilters, "storeIds" | "marcas" | "tabelasPreco" | "grupoIn" | "colecaoIn" | "from" | "to">,
   produto: string,
   canal: Canal = "todos"
 ): Promise<DailyProdutoPoint[]> {
@@ -1173,6 +1173,7 @@ export async function getDailySalesByProduto(
         ${filters.marcas !== undefined ? Prisma.sql`AND ("marca" = ANY(${filters.marcas}) OR "marca" IS NULL)` : Prisma.empty}
         ${filters.tabelasPreco !== undefined ? Prisma.sql`AND ("tabelaPreco" = ANY(${filters.tabelasPreco}) OR "tabelaPreco" IS NULL)` : Prisma.empty}
         ${filters.grupoIn ? Prisma.sql`AND "grupo" = ANY(${filters.grupoIn})` : Prisma.empty}
+        ${filters.colecaoIn ? Prisma.sql`AND "colecao" = ANY(${filters.colecaoIn})` : Prisma.empty}
         ${canal === "b2b" ? Prisma.sql`AND ("tabelaPreco" = 'Tabela atacado' OR "clienteNome" = ANY(${b2bClientes}))` : Prisma.empty}
         ${canal === "b2c" ? Prisma.sql`AND "tabelaPreco" IS DISTINCT FROM 'Tabela atacado' AND ("clienteNome" IS NULL OR "clienteNome" <> ALL(${b2bClientes}))` : Prisma.empty}
       GROUP BY day
@@ -1234,7 +1235,7 @@ export async function getDailySalesByProduto(
 // nova só (não 1 por loja), mesmo padrão de "data+series" já usado em getSalesByDayPerStore
 // (nome de série = store.displayGroup ?? store.name, mesma função de label do resto do Radar).
 export async function getDailySalesByProdutoPorLoja(
-  filters: Pick<DashboardFilters, "storeIds" | "marcas" | "tabelasPreco" | "grupoIn" | "from" | "to">,
+  filters: Pick<DashboardFilters, "storeIds" | "marcas" | "tabelasPreco" | "grupoIn" | "colecaoIn" | "from" | "to">,
   produto: string
 ): Promise<{ data: Record<string, string | number>[]; series: string[] }> {
   const [salesRows, returnRows] = await Promise.all([
@@ -1252,6 +1253,7 @@ export async function getDailySalesByProdutoPorLoja(
         ${filters.marcas !== undefined ? Prisma.sql`AND ("marca" = ANY(${filters.marcas}) OR "marca" IS NULL)` : Prisma.empty}
         ${filters.tabelasPreco !== undefined ? Prisma.sql`AND ("tabelaPreco" = ANY(${filters.tabelasPreco}) OR "tabelaPreco" IS NULL)` : Prisma.empty}
         ${filters.grupoIn ? Prisma.sql`AND "grupo" = ANY(${filters.grupoIn})` : Prisma.empty}
+        ${filters.colecaoIn ? Prisma.sql`AND "colecao" = ANY(${filters.colecaoIn})` : Prisma.empty}
       GROUP BY day, "storeId"
       ORDER BY day ASC
     `,
@@ -1394,14 +1396,14 @@ export async function getGiftsByDayByStore(filters: DashboardFilters) {
 // Exclui a coleção "BESTSELLER" (linha permanente/best-seller marcada assim no DAPIC) — esses
 // produtos naturalmente têm bastante estoque e podem ter uma janela de 30d fraca por acaso, mas
 // não são o que precisa de incentivo (Rodrigo confirmou em 2026-08-10, ex: Ultra Light Black).
-export async function getTopParaIncentivar(dias = 30, limit = 10, storeIds?: string[]) {
+export async function getTopParaIncentivar(dias = 30, limit = 10, storeIds?: string[], grupoIn?: string[]) {
   const desde = new Date();
   desde.setDate(desde.getDate() - dias);
 
   const [stock, vendas] = await Promise.all([
     prisma.stockSnapshot.groupBy({
       by: ["produto"],
-      where: { ...stockWhere({ storeIds }), colecao: { not: "BESTSELLER" } },
+      where: { ...stockWhere({ storeIds, grupoIn }), colecao: { not: "BESTSELLER" } },
       _sum: { quantidadeDisponivel: true },
     }),
     // Bug real achado em 2026-11-25: montava o próprio `where` (só saleDate+storeId) em vez de
@@ -1412,7 +1414,7 @@ export async function getTopParaIncentivar(dias = 30, limit = 10, storeIds?: str
     // prática nunca pegava venda além de "agora" de qualquer jeito).
     prisma.sale.groupBy({
       by: ["produto"],
-      where: saleWhere({ storeIds, from: desde, to: new Date() }),
+      where: saleWhere({ storeIds, grupoIn, from: desde, to: new Date() }),
       _sum: { quantidade: true },
     }),
   ]);
