@@ -33,7 +33,7 @@ export default async function VendedoresPage({
     }),
     grupoIn,
   };
-  const [rows, stores, marcas, tabelasPreco, colecoes] = await Promise.all([
+  const [{ rows, devolucaoOrfa }, stores, marcas, tabelasPreco, colecoes] = await Promise.all([
     getVendedorRanking(filters),
     getStores(allowedStores),
     getMarcas(allowedMarcas),
@@ -68,6 +68,21 @@ export default async function VendedoresPage({
           filters={filters}
         />
       </CollapsibleFilters>
+
+      {/* Governança de dado (achado real, auditoria 2026-12): ~9,4% das devoluções não têm Sale
+          correspondente por storeId+dapicVendaId (sync incompleto de histórico, não bug de
+          cálculo) — essa devolução é descontada do TOTAL da empresa em qualquer outra tela, mas
+          não pode ser atribuída a um vendedor específico aqui. Mostra só quando existe, com os
+          números reais deste recorte — nunca escondido como se o ranking fosse 100% completo. */}
+      {devolucaoOrfa.unidades > 0 && (
+        <div className="mb-4 rounded-lg border border-[var(--status-warning)] bg-[color-mix(in_srgb,var(--status-warning)_8%,transparent)] px-4 py-2.5 text-xs text-[var(--text-secondary)]">
+          <strong className="text-[var(--text-primary)]">Dado parcialmente incompleto:</strong>{" "}
+          {devolucaoOrfa.unidades.toLocaleString("pt-BR")} unidade{devolucaoOrfa.unidades > 1 ? "s" : ""} devolvida
+          {devolucaoOrfa.unidades > 1 ? "s" : ""} ({formatBRL(devolucaoOrfa.valor)}) neste período/filtro não puderam
+          ser ligadas a uma venda específica e por isso não entram no desconto de nenhum vendedor abaixo — a receita
+          líquida total da empresa continua correta, mas este ranking por vendedor pode estar levemente otimista.
+        </div>
+      )}
 
       <div className="flex flex-col gap-6">
         {stores2.map(([storeName, storeRows]) => (

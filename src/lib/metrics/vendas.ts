@@ -886,12 +886,23 @@ export async function getReturnsByDay(filters: DashboardFilters) {
 // Devoluções não têm vendedor no schema, mas dapicVendaId é o mesmo id da venda original —
 // junta de volta com Sale (storeId+dapicVendaId) pra descobrir de qual vendedor foi cada
 // devolução. Chave storeId::vendedor porque o mesmo vendedor pode aparecer em mais de uma loja.
-async function getDevolvidoPorVendedor(filters: Pick<DashboardFilters, "storeIds" | "grupoIn" | "from" | "to">) {
+//
+// Gap de dado real (auditoria "melhora tudo", 2026-12): ~9,4% das devoluções com dapicVendaId não
+// têm NENHUMA Sale correspondente por storeId+dapicVendaId (devolução órfã — sync incompleto de
+// histórico, não bug de cálculo). Essas caem no `if (!vendedor) continue` abaixo e nunca são
+// descontadas de nenhum vendedor — o TOTAL da empresa continua certo (desconta direto via
+// saleWhere/returnWhere), mas o ranking por vendedor fica levemente otimista nesse recorte.
+// `orfaos` devolve esse gap pra UI avisar, em vez de apresentar o ranking como 100% completo
+// (pedido de governança de dados: nunca esconder falha de correspondência como se fosse sucesso).
+async function getDevolvidoPorVendedor(
+  filters: Pick<DashboardFilters, "storeIds" | "grupoIn" | "from" | "to">
+): Promise<{ porVendedor: Map<string, { valor: number; unidades: number }>; orfaos: { valor: number; unidades: number } }> {
   const returns = await prisma.return.findMany({
     where: { ...returnWhere(filters), dapicVendaId: { not: null } },
     select: { storeId: true, dapicVendaId: true, valorTotal: true, quantidade: true },
   });
-  if (returns.length === 0) return new Map<string, { valor: number; unidades: number }>();
+  const vazio = { porVendedor: new Map<string, { valor: number; unidades: number }>(), orfaos: { valor: 0, unidades: 0 } };
+  if (returns.length === 0) return vazio;
 
   const dapicVendaIds = [...new Set(returns.map((r) => r.dapicVendaId as number))];
   const storeIds = [...new Set(returns.map((r) => r.storeId))];
@@ -901,20 +912,37 @@ async function getDevolvidoPorVendedor(filters: Pick<DashboardFilters, "storeIds
   });
   const vendedorByVenda = new Map(sales.map((s) => [`${s.storeId}::${s.dapicVendaId}`, s.vendedor as string]));
 
-  const devolvidoPorVendedor = new Map<string, { valor: number; unidades: number }>();
+  const porVendedor = new Map<string, { valor: number; unidades: number }>();
+  const orfaos = { valor: 0, unidades: 0 };
   for (const r of returns) {
     const vendedor = vendedorByVenda.get(`${r.storeId}::${r.dapicVendaId}`);
-    if (!vendedor) continue;
+    if (!vendedor) {
+      orfaos.valor += r.valorTotal;
+      orfaos.unidades += r.quantidade;
+      continue;
+    }
     const key = `${r.storeId}::${vendedor}`;
-    const cur = devolvidoPorVendedor.get(key) ?? { valor: 0, unidades: 0 };
-    devolvidoPorVendedor.set(key, { valor: cur.valor + r.valorTotal, unidades: cur.unidades + r.quantidade });
+    const cur = porVendedor.get(key) ?? { valor: 0, unidades: 0 };
+    porVendedor.set(key, { valor: cur.valor + r.valorTotal, unidades: cur.unidades + r.quantidade });
   }
-  return devolvidoPorVendedor;
+  return { porVendedor, orfaos };
 }
 
-export async function getVendedorRanking(filters: DashboardFilters) {
+export type VendedorRankingRow = {
+  vendedor: string;
+  storeName: string;
+  pedidos: number;
+  unidadesBrutas: number;
+  unidadesLiquidas: number;
+  receitaBruta: number;
+  receitaLiquida: number;
+};
+
+export async function getVendedorRanking(
+  filters: DashboardFilters
+): Promise<{ rows: VendedorRankingRow[]; devolucaoOrfa: { valor: number; unidades: number } }> {
   const where: Prisma.SaleWhereInput = { ...saleWhere(filters), vendedor: { not: null } };
-  const [rows, pedidosRows, devolvidoPorVendedor] = await Promise.all([
+  const [rows, pedidosRows, { porVendedor: devolvidoPorVendedor, orfaos: devolucaoOrfa }] = await Promise.all([
     prisma.sale.groupBy({
       by: ["storeId", "vendedor"],
       where,
@@ -941,7 +969,7 @@ export async function getVendedorRanking(filters: DashboardFilters) {
   const stores = await prisma.store.findMany({ where: { id: { in: storeIds } } });
   const storeName = new Map(stores.map((s) => [s.id, s.name]));
 
-  return rows
+  const rowsOrdenadas = rows
     .map((r) => {
       const receitaBruta = r._sum.valorTotalLiquido ?? 0;
       const unidadesBrutas = r._sum.quantidade ?? 0;
@@ -957,6 +985,8 @@ export async function getVendedorRanking(filters: DashboardFilters) {
       };
     })
     .sort((a, b) => b.receitaBruta - a.receitaBruta);
+
+  return { rows: rowsOrdenadas, devolucaoOrfa };
 }
 
 export async function getMonthlySalesByStore(filters: DashboardFilters, canal: Canal = "todos") {
