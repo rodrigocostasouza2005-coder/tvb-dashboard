@@ -150,7 +150,7 @@ import {
 // Sellthrough por coleção: vendido_total / produzido_total, sem filtro de data.
 // Produzido = ordens de produção (fonte mais correta que estoque+vendido).
 export async function getSellthroughByColecao(
-  filters: Pick<DashboardFilters, "storeIds" | "marcas" | "grupoIn" | "tabelasPreco">
+  filters: Pick<DashboardFilters, "storeIds" | "marcas" | "grupoIn" | "tabelasPreco" | "colecaoIn">
 ) {
   // Fórmula: ST = saida / (estoque_atual + saida)
   // onde saida = vendas - devoluções + brindes
@@ -229,7 +229,14 @@ export async function getSellthroughByColecao(
   const giftedByColecao = new Map(gifted.map((r) => [r.colecao ?? "—", r._sum.quantidade ?? 0]));
   const stockByColecao = new Map(stock.map((r) => [r.colecao ?? "—", r._sum.quantidadeDisponivel ?? 0]));
 
-  const colecoes = new Set([...soldByColecao.keys(), ...stockByColecao.keys()]);
+  // Bug real achado em 2026-12 (auditoria "melhora tudo"): filtro de Coleção da FilterBar chegava
+  // em `filters.colecaoIn` mas nunca era lido aqui — marcar/desmarcar coleção no filtro não
+  // mudava nenhum número da tela (nem desta, nem de Cohort, que reusa esta função como base).
+  // Agrupar por colecao já deixa cada soma independente das outras, então restringir o SET final
+  // é suficiente — não precisa repetir o filtro nas 5 queries acima.
+  const colecoes = new Set(
+    [...soldByColecao.keys(), ...stockByColecao.keys()].filter((c) => !filters.colecaoIn || filters.colecaoIn.includes(c))
+  );
 
   return [...colecoes]
     .map((colecao) => {
