@@ -14,6 +14,7 @@ import {
   getNovosERecorrentesClientes,
   getVariacaoReceitaLiquidaPorGrupo,
   getVisaoConsolidadaCompras,
+  getMonthlySnapshotKpi,
 } from "@/lib/metrics";
 import {
   canSeeFinancials,
@@ -74,7 +75,7 @@ export default async function OverviewPage({
     grupoIn,
   };
   const dimension = parseDimension(rawParams);
-  const [kpi, salesByDimension, salesByColecao, salesByDayPerColecao, salesByDay, salesByDayPerStore, stores, marcas, tabelasPreco, colecoes, syncs, clientesNovosRecorrentes, variacaoGrupo, visaoCompras] =
+  const [kpi, salesByDimension, salesByColecao, salesByDayPerColecao, salesByDay, salesByDayPerStore, stores, marcas, tabelasPreco, colecoes, syncs, clientesNovosRecorrentes, variacaoGrupo, visaoCompras, kpiB2B, kpiB2C] =
     await Promise.all([
       getKpiSummary(filters),
       getSalesByDimension(filters, dimension),
@@ -95,12 +96,28 @@ export default async function OverviewPage({
       // em quantidade física — a Visão Geral já mostra outros R$ (receita, devolução), então é o
       // lugar coerente pra esse indicador.
       getVisaoConsolidadaCompras({ grupoIn }),
+      // Ticket médio + participação por canal (Pilar IV, item #3 da matriz de priorização) —
+      // reaproveita getMonthlySnapshotKpi (já usado e testado na Lâmina Mensal, conta PEDIDO
+      // distinto via storeId+dapicVendaId, não linha de item). Pedindo só b2b/b2c (não "todos")
+      // evita uma 3ª query: "todos" = soma exata de b2b+b2c (partição completa, confirmado na
+      // auditoria "melhora tudo" 2026-12 — b2b+b2c bate exatamente com o total sem filtro de canal).
+      getMonthlySnapshotKpi(filters, "b2b"),
+      getMonthlySnapshotKpi(filters, "b2c"),
     ]);
 
   const showFinancials = canSeeFinancials(user);
   const top10 = salesByDimension.slice(0, 10);
   const dimensionLabel = dimension === "produto" ? "Produto" : dimension === "tamanho" ? "Tamanho" : "Grupo";
   const top10Colecao = salesByColecao.slice(0, 10);
+
+  // Ticket médio usa receita BRUTA / pedidos, nunca líquida — mesma regra documentada em
+  // lamina-mensal/page.tsx (devolução do mês pode ser de pedido de mês anterior, dividir líquida
+  // pelo nº de pedidos deste período puxaria o ticket pra baixo sem relação real).
+  const orderCountTotal = kpiB2B.orderCount + kpiB2C.orderCount;
+  const revenueBrutaTotal = kpiB2B.revenueBruta + kpiB2C.revenueBruta;
+  const ticketMedio = orderCountTotal > 0 ? revenueBrutaTotal / orderCountTotal : null;
+  const participacaoB2B = revenueBrutaTotal > 0 ? (kpiB2B.revenueBruta / revenueBrutaTotal) * 100 : null;
+  const participacaoB2C = revenueBrutaTotal > 0 ? (kpiB2C.revenueBruta / revenueBrutaTotal) * 100 : null;
 
   return (
     <div>
@@ -127,6 +144,9 @@ export default async function OverviewPage({
           />
         )}
         <StatTile label="Estoque atual" value={kpi.currentStock.toLocaleString("pt-BR")} />
+        {showFinancials && ticketMedio != null && (
+          <StatTile label="Ticket médio" value={formatBRL(ticketMedio)} subValue={`${orderCountTotal.toLocaleString("pt-BR")} pedidos`} />
+        )}
         {showFinancials && (
           <StatTile
             label="Capital imobilizado (Best Seller + Drop)"
@@ -137,6 +157,12 @@ export default async function OverviewPage({
                 : undefined
             }
           />
+        )}
+        {showFinancials && participacaoB2C != null && (
+          <StatTile label="Participação Varejo (B2C)" value={`${participacaoB2C.toFixed(1)}%`} subValue={formatBRL(kpiB2C.revenueBruta)} />
+        )}
+        {showFinancials && participacaoB2B != null && (
+          <StatTile label="Participação Atacado (B2B)" value={`${participacaoB2B.toFixed(1)}%`} subValue={formatBRL(kpiB2B.revenueBruta)} />
         )}
         <StatTile
           label="Devoluções"
