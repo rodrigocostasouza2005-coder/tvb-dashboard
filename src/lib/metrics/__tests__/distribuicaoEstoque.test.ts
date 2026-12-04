@@ -477,6 +477,37 @@ describe("calcularMovimentacoes — direção CD/Site → Loja (abastecimento)",
     const { movimentacoes } = calcularMovimentacoes([leblon, cdSite], contextoMov());
     expect(movimentacoes.filter((m) => m.tipoMovimentacao === "cd_site_loja")).toHaveLength(0);
   });
+
+  // Item #3 da matriz de priorização "evolução completa" (Pilar II, 2026-12): a auditoria anterior
+  // só inferiu esse caso pela existência da categoria "manter" (689 casos reais no dev), sem um
+  // teste dedicado confirmando o caso negativo. Loja já com cobertura confortável (30 dias, nem
+  // ruptura/crítica nem excesso) NÃO pode receber abastecimento do CD, mesmo com o CD generosamente
+  // estocado.
+  //
+  // Achado real escrevendo este teste: `manter` NÃO é "toda posição tranquila aparece aqui" — só
+  // registra posições com EXCESSO/parado que foram avaliadas como possível ORIGEM de transferência
+  // e, no fim, mantidas (ver "MANTER pelas sobras que nenhuma direção consumiu", linha ~941). Uma
+  // loja "equilibrada" sem excesso e sem falta nunca é candidata a origem — não aparecer em
+  // `manter` nem em `movimentacoes` é o comportamento CORRETO (ausência real de ação, não um
+  // silêncio indevido), confirmado aqui com evidência, não só suposição.
+  it("NÃO recomenda abastecimento pra loja que já tem cobertura confortável, mesmo com CD/Site de sobra", () => {
+    const leblon = variante({
+      storeId: "leblon",
+      storeName: "Leblon",
+      estoqueAtual: 10,
+      vendasDias30: 10,
+      vendasDias90: 30,
+      velocidadeDiaria: 10 / 30,
+      coberturaDias: 30, // "equilibrado": entre COBERTURA_CRITICA_DIAS (7) e limiarExcessivo loja (60)
+    });
+    const cdSite = cd({ estoqueAtual: 500, vendasDias30: 10, vendasDias90: 30, velocidadeDiaria: 10 / 30, coberturaDias: 1500 });
+    const { movimentacoes, manter, necessidadesNaoAtendidas } = calcularMovimentacoes([leblon, cdSite], contextoMov());
+
+    expect(leblon.diagnostico).toBe("equilibrado"); // confirma a premissa do cenário
+    expect(movimentacoes.filter((m) => m.destinoPosicaoId === "leblon")).toHaveLength(0);
+    expect(manter.some((m) => m.posicaoId === "leblon")).toBe(false);
+    expect(necessidadesNaoAtendidas.some((n) => n.posicaoId === "leblon")).toBe(false);
+  });
 });
 
 describe("calcularMovimentacoes — direção Loja → CD/Site (recolhimento)", () => {
