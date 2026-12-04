@@ -594,6 +594,25 @@ describe("calcularMovimentacoes — direção Loja → CD/Site (recolhimento)", 
     expect(manterCdSite.motivo.join(" ")).toContain("Rio Sul");
   });
 
+  // Regra de negócio explícita do Rodrigo (2026-12-04): grupo "Bola" nunca vende no site — não é
+  // ambiguidade "falta de demanda OU ruptura", é certeza de falta de demanda. Trava o oposto do
+  // teste anterior: mesmo cenário (CD/Site zerado, 0 venda no site), mas grupo "Bola" NUNCA deve
+  // ganhar necessidadeReposicao — cai no MANTER normal (sem venda no site) igual ao teste de
+  // "CD/Site com estoque disponível" acima.
+  it("grupo 'Bola' nunca vende no site → CD/Site zerado NÃO sinaliza necessidade de reposição (não é ambíguo)", () => {
+    const rioSul = variante({ storeId: "rio-sul", storeName: "Rio Sul", estoqueAtual: 12 });
+    const cdSiteZerado = cd({ estoqueAtual: 0, vendasDias30: 0, vendasDias90: 0, velocidadeDiaria: 0, coberturaDias: null });
+    const { movimentacoes, manter } = calcularMovimentacoes(
+      [rioSul, cdSiteZerado],
+      contextoMov({ grupo: "Bola", vendasSite90: 0, gradePorPosicao: { "rio-sul": grade(1, 3) } })
+    );
+    expect(movimentacoes.filter((m) => m.tipoMovimentacao === "loja_cd_site")).toHaveLength(0);
+    expect(manter.some((m) => m.necessidadeReposicao)).toBe(false);
+    const manterRioSul = manter.find((m) => m.posicaoNome === "Rio Sul")!;
+    expect(manterRioSul.necessidadeReposicao).toBeUndefined();
+    expect(manterRioSul.motivo.join(" ")).toContain("sem venda no site");
+  });
+
   it("2 lojas com excesso do mesmo SKU e CD/Site zerado → UMA única necessidade de reposição, não duplicada por loja", () => {
     const rioSul = variante({ storeId: "rio-sul", storeName: "Rio Sul", estoqueAtual: 50, vendasDias90: 0 }); // estoque_parado
     const leblon = variante({ storeId: "leblon", storeName: "Leblon", estoqueAtual: 60, vendasDias90: 0 }); // estoque_parado

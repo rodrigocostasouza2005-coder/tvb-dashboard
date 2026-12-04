@@ -102,6 +102,18 @@ export function limiarExcessivo(tipoPosicao: TipoPosicao): number {
   return tipoPosicao === "cd_site" ? COBERTURA_EXCESSIVA_CD_SITE_DIAS : COBERTURA_EXCESSIVA_DIAS;
 }
 
+// Regra de negócio explícita do Rodrigo (2026-12-04): grupo "Bola" nunca vai ser vendido no site —
+// decisão comercial, não um gap de dado. Por isso o CD/Site zerado + 0 venda no site pra esse grupo
+// NÃO é a ambiguidade "falta de demanda OU ruptura impedindo a venda" (ver Passo 3 abaixo): é
+// certeza de falta de demanda, porque a peça nunca esteve à venda ali. Sinalizar "necessidade de
+// reposição" pra Bola seria dizer que existe (ou pode existir) ruptura no site pra um grupo que
+// nunca teve — e nunca vai ter — presença lá. Lista extensível se outro grupo físico-only aparecer.
+const GRUPOS_NUNCA_NO_SITE = ["Bola"];
+
+function nuncaVendeNoSite(grupo: string): boolean {
+  return GRUPOS_NUNCA_NO_SITE.includes(grupo);
+}
+
 // `contexto.recemLancado` (opcional, default indefinido = comportamento IDÊNTICO ao de antes desta
 // correção): true só quando o chamador já verificou, com dado real, as DUAS condições que
 // justificam "ainda não teve chance de vender" em vez de "parou de vender":
@@ -778,7 +790,9 @@ export function calcularMovimentacoes(
       // dado disponível. Em vez de cair num MANTER silencioso de "sem interesse", sinaliza
       // necessidade de reposição explicitamente (recolher da loja não resolveria uma ruptura no
       // site: o problema é falta de peça em algum ponto da cadeia, não má alocação).
-      if (cdSite && cdSite.estoqueAtual === 0 && !potencialOnline) {
+      // EXCETO quando o grupo nunca vende no site (GRUPOS_NUNCA_NO_SITE): aí não existe ambiguidade
+      // nenhuma — é certeza de falta de demanda, não ruptura — então não entra neste bloco.
+      if (cdSite && cdSite.estoqueAtual === 0 && !potencialOnline && !nuncaVendeNoSite(contexto.grupo)) {
         // registrarManter(cdSite...) — não registrarManter(v...): o fato é sobre o CD/Site (zerado
         // pra esse cod), não sobre a loja sendo avaliada aqui. Usar `v` faria o MESMO fato aparecer
         // UMA VEZ POR LOJA candidata a recolhimento (registrarManter dedupe por posicaoId, que
