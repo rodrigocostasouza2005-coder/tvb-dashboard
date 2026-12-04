@@ -377,3 +377,69 @@ describe("atualizarEstoqueMinimoManual", () => {
     });
   });
 });
+
+// Alerta estruturado (missão "evolução completa", Pilar IV, item #10 da matriz de priorização,
+// 2026-12) — "problema + evidência + impacto + recomendação" em vez de badge solto sem contexto.
+describe("construirAlertaEstoqueMinimo", () => {
+  function itemBase(overrides: Partial<import("../estoque-minimo-manual").ItemMinimoManual> = {}) {
+    return {
+      cod: "COD-1",
+      produto: "Classic Azul",
+      grupo: "Camisetas",
+      cor: "Azul",
+      tamanho: "M",
+      tipoCompra: null,
+      minimoDefinido: 50,
+      estoqueConsolidado: 30,
+      diferenca: -20,
+      percentualCobertura: 60,
+      velocidadeDiariaConsolidada: 2,
+      tempoMedioProducaoDias: 10,
+      diasAteCruzarMinimo: 5,
+      nivelAlerta: "CRITICO" as const,
+      porLoja: [],
+      ...overrides,
+    };
+  }
+
+  it("null para NORMAL e SEM_MINIMO_DEFINIDO — não é alerta, nada a reportar", async () => {
+    const { construirAlertaEstoqueMinimo } = await import("../estoque-minimo-manual");
+    expect(construirAlertaEstoqueMinimo(itemBase({ nivelAlerta: "NORMAL" }))).toBeNull();
+    expect(construirAlertaEstoqueMinimo(itemBase({ nivelAlerta: "SEM_MINIMO_DEFINIDO" }))).toBeNull();
+  });
+
+  it("CRITICO: problema/evidência/impacto/recomendação preenchidos com os números reais do item", async () => {
+    const { construirAlertaEstoqueMinimo } = await import("../estoque-minimo-manual");
+    const alerta = construirAlertaEstoqueMinimo(
+      itemBase({ nivelAlerta: "CRITICO", estoqueConsolidado: 30, minimoDefinido: 50 })
+    );
+
+    expect(alerta?.severidade).toBe("critical");
+    expect(alerta?.problema).toContain("Classic Azul");
+    expect(alerta?.evidencia.join(" ")).toContain("30 un.");
+    expect(alerta?.evidencia.join(" ")).toContain("50 un.");
+    expect(alerta?.impacto).toContain("20 un."); // faltante = 50-30
+    expect(alerta?.recomendacao).toMatch(/urgente/i);
+    expect(alerta?.href).toBe(`/dashboard/estoque-minimo-manual?busca=${encodeURIComponent("Classic Azul")}`);
+  });
+
+  it("ATENCAO: impacto cita os dias até cruzar o mínimo e o tempo médio de produção", async () => {
+    const { construirAlertaEstoqueMinimo } = await import("../estoque-minimo-manual");
+    const alerta = construirAlertaEstoqueMinimo(
+      itemBase({ nivelAlerta: "ATENCAO", diasAteCruzarMinimo: 5, tempoMedioProducaoDias: 10 })
+    );
+
+    expect(alerta?.severidade).toBe("warning");
+    expect(alerta?.impacto).toContain("5 dia");
+    expect(alerta?.impacto).toContain("10 dia");
+  });
+
+  it("ATENCAO sem tempoMedioProducaoDias/diasAteCruzarMinimo: avisa que a projeção está indisponível, nunca inventa número", async () => {
+    const { construirAlertaEstoqueMinimo } = await import("../estoque-minimo-manual");
+    const alerta = construirAlertaEstoqueMinimo(
+      itemBase({ nivelAlerta: "ATENCAO", diasAteCruzarMinimo: null, tempoMedioProducaoDias: null })
+    );
+
+    expect(alerta?.impacto).toMatch(/indisponível/i);
+  });
+});

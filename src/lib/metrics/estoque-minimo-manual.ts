@@ -85,6 +85,65 @@ export function calcularNivelAlertaMinimoManual(input: {
   return "NORMAL";
 }
 
+// Alerta estruturado (missão "evolução completa", Pilar IV, item #10 da matriz de priorização,
+// 2026-12): "problema + evidência + impacto + recomendação", nunca um badge solto sem contexto —
+// pedido explícito do briefing original ("evitar alertas genéricos"). Pura, sem Prisma — a UI
+// (alert-card.tsx) só renderiza o que esta função já decidiu, nunca monta texto nova. null pra
+// NORMAL/SEM_MINIMO_DEFINIDO: não é alerta, nada pra reportar.
+export type AlertaEstruturado = {
+  severidade: "critical" | "warning";
+  problema: string;
+  evidencia: string[];
+  impacto: string;
+  recomendacao: string;
+  href: string;
+};
+
+export function construirAlertaEstoqueMinimo(item: ItemMinimoManual): AlertaEstruturado | null {
+  if (item.nivelAlerta !== "CRITICO" && item.nivelAlerta !== "ATENCAO") return null;
+
+  const descricaoSku = `${item.produto}${item.cor ? ` ${item.cor}` : ""} ${item.tamanho ?? "—"} (${item.cod})`;
+  const minimo = item.minimoDefinido ?? 0;
+
+  const evidencia = [`Estoque consolidado: ${item.estoqueConsolidado} un. · Mínimo definido: ${minimo} un.`];
+  if (item.velocidadeDiariaConsolidada > 0) {
+    evidencia.push(`Velocidade de venda: ${item.velocidadeDiariaConsolidada.toFixed(2)} un./dia`);
+  }
+  evidencia.push(
+    item.tempoMedioProducaoDias != null
+      ? `Tempo médio de produção: ${item.tempoMedioProducaoDias.toFixed(0)} dia(s)`
+      : "Tempo médio de produção: sem dado suficiente"
+  );
+
+  const href = `/dashboard/estoque-minimo-manual?busca=${encodeURIComponent(item.produto)}`;
+
+  if (item.nivelAlerta === "CRITICO") {
+    const faltante = Math.max(0, minimo - item.estoqueConsolidado);
+    return {
+      severidade: "critical",
+      problema: `${descricaoSku} já está abaixo do mínimo definido pela empresa`,
+      evidencia,
+      impacto: `Faltam ${faltante} un. pra alcançar o mínimo de ${minimo} — risco real de não atender demanda enquanto não for reposto.`,
+      recomendacao: "Avaliar reposição/produção urgente deste SKU.",
+      href,
+    };
+  }
+
+  // ATENCAO
+  const dias = item.diasAteCruzarMinimo;
+  return {
+    severidade: "warning",
+    problema: `${descricaoSku} vai cruzar o mínimo antes que uma nova produção consiga chegar`,
+    evidencia,
+    impacto:
+      dias != null && item.tempoMedioProducaoDias != null
+        ? `No ritmo de venda atual, cruza o mínimo em ${dias.toFixed(0)} dia(s) — antes do tempo médio de produção (${item.tempoMedioProducaoDias.toFixed(0)} dia(s)).`
+        : "Projeção de dias até cruzar o mínimo indisponível.",
+    recomendacao: "Programar reposição/produção antes que o estoque caia abaixo do mínimo.",
+    href,
+  };
+}
+
 const PESO_ORDENACAO_NIVEL: Record<NivelAlertaMinimoManual, number> = {
   CRITICO: 0,
   ATENCAO: 1,
