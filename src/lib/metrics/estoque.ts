@@ -911,6 +911,11 @@ export async function getStockAging(
         diasDesdeUltimaVenda: daysSince(ultimaVenda),
         totalVendido,
         sellThroughRate,
+        // Valor imobilizado NESTA linha (loja+produto+tamanho) — pedido de "unificar estoque
+        // parado + valor imobilizado" (missão "evolução completa", Pilar II, item #4 da matriz).
+        // Null quando o StockSnapshot não tem valorCusto (nunca assumido como R$0 — governança de
+        // dado, mesmo padrão de SugestaoBestSeller.valorEstoqueAtual em compras-inteligencia.ts).
+        valorImobilizado: s.valorCusto != null ? s.valorCusto * s.quantidadeDisponivel : null,
       };
     })
     .sort((a, b) => (b.diasDesdePrimeiraVenda ?? 999999) - (a.diasDesdePrimeiraVenda ?? 999999));
