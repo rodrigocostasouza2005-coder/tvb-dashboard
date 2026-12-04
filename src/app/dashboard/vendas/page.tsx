@@ -33,7 +33,7 @@ import {
   getMarcaRestriction,
   getTabelaPrecoRestrictionSemAtacado,
 } from "@/lib/permissions";
-import { parseFilters, parseDimension, type RawSearchParams } from "@/lib/filters";
+import { parseFilters, parseDimension, toDateInputValue, type RawSearchParams } from "@/lib/filters";
 import { requireTabAccess } from "@/lib/tabs";
 import { FilterBar } from "../filter-bar";
 import { CollapsibleFilters } from "../collapsible-filters";
@@ -165,6 +165,17 @@ export default async function VendasPage({
   for (const m of filters.marcas ?? []) filtrosQueryParams.append("marca", m);
   for (const t of filters.tabelasPreco ?? []) filtrosQueryParams.append("tabelaPreco", t);
   const filtrosQuery = filtrosQueryParams.toString();
+
+  // Exportação Excel (Pilar VI, item #9 da matriz "evolução completa") — mesmos filtros exatos
+  // da tela, incluindo a dimensão ativa (grupo/produto/tamanho).
+  const exportParams = new URLSearchParams();
+  for (const id of filters.storeIds ?? []) exportParams.append("store", id);
+  for (const m of filters.marcas ?? []) exportParams.append("marca", m);
+  for (const t of filters.tabelasPreco ?? []) exportParams.append("tabelaPreco", t);
+  for (const c of filters.colecaoIn ?? []) exportParams.append("colecao", c);
+  exportParams.set("from", toDateInputValue(filters.from));
+  exportParams.set("to", toDateInputValue(filters.to));
+  exportParams.set("dim", dimension);
 
   return (
     <div>
@@ -305,7 +316,15 @@ export default async function VendasPage({
         </section>
       )}
 
-      <DimensionToggle basePath="/dashboard/vendas" searchParams={rawParams} current={dimension} />
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+        <DimensionToggle basePath="/dashboard/vendas" searchParams={rawParams} current={dimension} />
+        <a
+          href={`/api/export/vendas?${exportParams.toString()}`}
+          className="rounded-md border border-[var(--border)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--page-plane)]"
+        >
+          Exportar Excel
+        </a>
+      </div>
 
       <ExpandableSalesTable
         rows={rows}
