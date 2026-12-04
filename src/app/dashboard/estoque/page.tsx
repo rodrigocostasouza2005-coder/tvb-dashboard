@@ -8,7 +8,6 @@ import {
   getStores,
   getMarcas,
   getTabelasPreco,
-  getHistoricoEstoquePorCanal,
 } from "@/lib/metrics";
 import { getGrupoRestriction, getStoreRestriction, getMarcaRestriction, getTabelaPrecoRestrictionSemAtacado } from "@/lib/permissions";
 import { parseFilters, toArray, toDateInputValue, type RawSearchParams } from "@/lib/filters";
@@ -18,7 +17,6 @@ import { CollapsibleFilters } from "../collapsible-filters";
 import { StatTile } from "../stat-tile";
 import { EstoqueVendasDinamico } from "./estoque-vendas-dinamico";
 import { MultiSelectFilter } from "./multi-select-filter";
-import { HistoricoEstoqueChart } from "../historico-estoque-chart";
 
 export default async function EstoquePage({
   searchParams,
@@ -53,7 +51,7 @@ export default async function EstoquePage({
     tamanhoIn: tamanhoSelecionado.length > 0 ? tamanhoSelecionado : undefined,
   };
 
-  const [rows, totalEstoque, stores, marcas, tabelasPreco, todosGrupos, todosTamanhos, todasColecoes, historicoEstoque] = await Promise.all([
+  const [rows, totalEstoque, stores, marcas, tabelasPreco, todosGrupos, todosTamanhos, todasColecoes] = await Promise.all([
     getStockVsSalesCombinado(filters),
     getTotalStock({ storeIds: filters.storeIds, grupoIn: filters.grupoIn, tamanhoIn: filters.tamanhoIn, colecaoIn: filters.colecaoIn }),
     getStores(allowedStores),
@@ -62,7 +60,6 @@ export default async function EstoquePage({
     getDistinctGrupos(),
     getDistinctTamanhos(),
     getDistinctColecoes(),
-    getHistoricoEstoquePorCanal({ grupoIn: filters.grupoIn }),
   ]);
   const totalVendido = rows.reduce((sum, r) => sum + r.unitsSold, 0);
   const opcoesGrupo = grupoPermitido ? todosGrupos.filter((g) => grupoPermitido.includes(g)) : todosGrupos;
@@ -110,10 +107,6 @@ export default async function EstoquePage({
         >
           Exportar Excel
         </a>
-      </div>
-
-      <div className="mb-6">
-        <HistoricoEstoqueChart resultado={historicoEstoque} />
       </div>
 
       <EstoqueVendasDinamico rows={rows} />
