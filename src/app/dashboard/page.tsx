@@ -139,61 +139,88 @@ export default async function OverviewPage({
         />
       </CollapsibleFilters>
 
-      <section className="mb-6 grid grid-cols-2 gap-4 sm:grid-cols-4">
-        <StatTile label="Unidades vendidas (brutas)" value={kpi.unitsSold.toLocaleString("pt-BR")} />
-        {showFinancials && <StatTile label="Receita bruta" value={formatBRL(kpi.revenue)} />}
-        {showFinancials && (
+      {/* Reorganizado em grupos com hierarquia (achado do Rodrigo, 2026-12): os KPIs novos
+          (ticket médio, canal, capital imobilizado, ruptura silenciosa) viraram um grid só com
+          tudo misturado — cada grupo abaixo é uma pergunta diferente ("como vendemos" / "pra
+          quem" / "quem comprou" / "o que temos de estoque"), não uma lista plana de números. */}
+      <section className="mb-6">
+        <h2 className="mb-2 text-xs font-medium uppercase tracking-wide text-[var(--text-muted)]">Vendas</h2>
+        <div className="grid grid-cols-2 gap-4 sm:grid-cols-5">
+          <StatTile label="Unidades vendidas (brutas)" value={kpi.unitsSold.toLocaleString("pt-BR")} />
+          {showFinancials && <StatTile label="Receita bruta" value={formatBRL(kpi.revenue)} />}
+          {showFinancials && (
+            <StatTile
+              label="Receita líquida"
+              value={formatBRL(kpi.revenue - kpi.valueReturned)}
+              subValue={`devoluções: ${formatBRL(kpi.valueReturned)}`}
+            />
+          )}
+          {showFinancials && ticketMedio != null && (
+            <StatTile label="Ticket médio" value={formatBRL(ticketMedio)} subValue={`${orderCountTotal.toLocaleString("pt-BR")} pedidos`} />
+          )}
           <StatTile
-            label="Receita líquida"
-            value={formatBRL(kpi.revenue - kpi.valueReturned)}
-            subValue={`devoluções: ${formatBRL(kpi.valueReturned)}`}
+            label="Devoluções"
+            value={kpi.unitsReturned.toLocaleString("pt-BR")}
+            subValue={showFinancials ? formatBRL(kpi.valueReturned) : undefined}
+            trend={kpi.unitsReturned > 0 ? "down" : undefined}
           />
-        )}
-        <StatTile label="Estoque atual" value={kpi.currentStock.toLocaleString("pt-BR")} />
-        {showFinancials && ticketMedio != null && (
-          <StatTile label="Ticket médio" value={formatBRL(ticketMedio)} subValue={`${orderCountTotal.toLocaleString("pt-BR")} pedidos`} />
-        )}
-        {showFinancials && (
+        </div>
+      </section>
+
+      {showFinancials && (participacaoB2C != null || participacaoB2B != null) && (
+        <section className="mb-6">
+          <h2 className="mb-2 text-xs font-medium uppercase tracking-wide text-[var(--text-muted)]">Canal</h2>
+          <div className="grid grid-cols-2 gap-4 sm:grid-cols-5">
+            {participacaoB2C != null && (
+              <StatTile label="Participação Varejo (B2C)" value={`${participacaoB2C.toFixed(1)}%`} subValue={formatBRL(kpiB2C.revenueBruta)} />
+            )}
+            {participacaoB2B != null && (
+              <StatTile label="Participação Atacado (B2B)" value={`${participacaoB2B.toFixed(1)}%`} subValue={formatBRL(kpiB2B.revenueBruta)} />
+            )}
+          </div>
+        </section>
+      )}
+
+      <section className="mb-6">
+        <h2 className="mb-2 text-xs font-medium uppercase tracking-wide text-[var(--text-muted)]">Estoque</h2>
+        <div className="grid grid-cols-2 gap-4 sm:grid-cols-5">
+          <StatTile label="Estoque atual" value={kpi.currentStock.toLocaleString("pt-BR")} />
+          {showFinancials && (
+            <StatTile
+              label="Capital imobilizado (Best Seller + Drop)"
+              value={formatBRL(visaoCompras.capitalImobilizadoTotal)}
+              subValue={
+                visaoCompras.skusSemCustoCount > 0
+                  ? `${visaoCompras.skusSemCustoCount} SKU(s) sem custo cadastrado, não entram nesse total`
+                  : undefined
+              }
+            />
+          )}
+          <a href="/dashboard/distribuicao-estoque" className="block">
+            <StatTile
+              label="Ruptura silenciosa"
+              value={visaoDistribuicao.produtosGradeIncompleta.toLocaleString("pt-BR")}
+              subValue="produtos com tamanho vendido nos últimos 90 dias e 0 em estoque — ver Distribuição"
+              status={visaoDistribuicao.produtosGradeIncompleta > 0 ? "warning" : "good"}
+            />
+          </a>
+        </div>
+      </section>
+
+      <section className="mb-6">
+        <h2 className="mb-2 text-xs font-medium uppercase tracking-wide text-[var(--text-muted)]">Clientes</h2>
+        <div className="grid grid-cols-2 gap-4 sm:grid-cols-5">
           <StatTile
-            label="Capital imobilizado (Best Seller + Drop)"
-            value={formatBRL(visaoCompras.capitalImobilizadoTotal)}
-            subValue={
-              visaoCompras.skusSemCustoCount > 0
-                ? `${visaoCompras.skusSemCustoCount} SKU(s) sem custo cadastrado, não entram nesse total`
-                : undefined
-            }
+            label="Clientes novos"
+            value={clientesNovosRecorrentes.novos.toLocaleString("pt-BR")}
+            trend={clientesNovosRecorrentes.novos > 0 ? "up" : undefined}
           />
-        )}
-        {showFinancials && participacaoB2C != null && (
-          <StatTile label="Participação Varejo (B2C)" value={`${participacaoB2C.toFixed(1)}%`} subValue={formatBRL(kpiB2C.revenueBruta)} />
-        )}
-        {showFinancials && participacaoB2B != null && (
-          <StatTile label="Participação Atacado (B2B)" value={`${participacaoB2B.toFixed(1)}%`} subValue={formatBRL(kpiB2B.revenueBruta)} />
-        )}
-        <a href="/dashboard/distribuicao-estoque" className="block">
           <StatTile
-            label="Ruptura silenciosa"
-            value={visaoDistribuicao.produtosGradeIncompleta.toLocaleString("pt-BR")}
-            subValue="produtos com tamanho vendido nos últimos 90 dias e 0 em estoque — ver Distribuição"
-            status={visaoDistribuicao.produtosGradeIncompleta > 0 ? "warning" : "good"}
+            label="Clientes recorrentes"
+            value={clientesNovosRecorrentes.recorrentes.toLocaleString("pt-BR")}
+            trend={clientesNovosRecorrentes.recorrentes > 0 ? "up" : undefined}
           />
-        </a>
-        <StatTile
-          label="Devoluções"
-          value={kpi.unitsReturned.toLocaleString("pt-BR")}
-          subValue={showFinancials ? formatBRL(kpi.valueReturned) : undefined}
-          trend={kpi.unitsReturned > 0 ? "down" : undefined}
-        />
-        <StatTile
-          label="Clientes novos"
-          value={clientesNovosRecorrentes.novos.toLocaleString("pt-BR")}
-          trend={clientesNovosRecorrentes.novos > 0 ? "up" : undefined}
-        />
-        <StatTile
-          label="Clientes recorrentes"
-          value={clientesNovosRecorrentes.recorrentes.toLocaleString("pt-BR")}
-          trend={clientesNovosRecorrentes.recorrentes > 0 ? "up" : undefined}
-        />
+        </div>
       </section>
 
       <section className="mb-6 rounded-lg border border-[var(--border)] bg-[var(--surface-1)] shadow-[0_1px_2px_rgba(0,0,0,0.04)] p-4">
