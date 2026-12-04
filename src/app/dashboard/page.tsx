@@ -15,6 +15,7 @@ import {
   getVariacaoReceitaLiquidaPorGrupo,
   getVisaoConsolidadaCompras,
   getMonthlySnapshotKpi,
+  getVisaoGeralDistribuicao,
 } from "@/lib/metrics";
 import {
   canSeeFinancials,
@@ -75,7 +76,7 @@ export default async function OverviewPage({
     grupoIn,
   };
   const dimension = parseDimension(rawParams);
-  const [kpi, salesByDimension, salesByColecao, salesByDayPerColecao, salesByDay, salesByDayPerStore, stores, marcas, tabelasPreco, colecoes, syncs, clientesNovosRecorrentes, variacaoGrupo, visaoCompras, kpiB2B, kpiB2C] =
+  const [kpi, salesByDimension, salesByColecao, salesByDayPerColecao, salesByDay, salesByDayPerStore, stores, marcas, tabelasPreco, colecoes, syncs, clientesNovosRecorrentes, variacaoGrupo, visaoCompras, kpiB2B, kpiB2C, visaoDistribuicao] =
     await Promise.all([
       getKpiSummary(filters),
       getSalesByDimension(filters, dimension),
@@ -103,6 +104,11 @@ export default async function OverviewPage({
       // auditoria "melhora tudo" 2026-12 — b2b+b2c bate exatamente com o total sem filtro de canal).
       getMonthlySnapshotKpi(filters, "b2b"),
       getMonthlySnapshotKpi(filters, "b2c"),
+      // Ruptura silenciosa (Pilar II, item #5 da matriz) — produto com estoque, mas faltando
+      // tamanho que vendeu nos últimos 90 dias. Hoje só aparecia dentro da aba Inteligência de
+      // Distribuição; expor aqui também pra não depender de abrir aquela tela pra notar o risco.
+      // Mesmo motor (cacheado, 15min) — não duplica cálculo.
+      getVisaoGeralDistribuicao({ grupoIn, storeIdsPermitidas: allowedStores }),
     ]);
 
   const showFinancials = canSeeFinancials(user);
@@ -164,6 +170,14 @@ export default async function OverviewPage({
         {showFinancials && participacaoB2B != null && (
           <StatTile label="Participação Atacado (B2B)" value={`${participacaoB2B.toFixed(1)}%`} subValue={formatBRL(kpiB2B.revenueBruta)} />
         )}
+        <a href="/dashboard/distribuicao-estoque" className="block">
+          <StatTile
+            label="Ruptura silenciosa"
+            value={visaoDistribuicao.produtosGradeIncompleta.toLocaleString("pt-BR")}
+            subValue="produtos com tamanho vendido nos últimos 90 dias e 0 em estoque — ver Distribuição"
+            status={visaoDistribuicao.produtosGradeIncompleta > 0 ? "warning" : "good"}
+          />
+        </a>
         <StatTile
           label="Devoluções"
           value={kpi.unitsReturned.toLocaleString("pt-BR")}
