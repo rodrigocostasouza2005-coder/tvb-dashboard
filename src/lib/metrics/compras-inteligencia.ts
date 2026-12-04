@@ -1175,6 +1175,13 @@ export type VisaoConsolidadaCompras = {
   // ausente) — nunca contado como R$0, sempre reportado separado (governança de dado, 2026-12).
   capitalImobilizadoTotal: number;
   skusSemCustoCount: number;
+  // Painel de confiabilidade (missão "evolução completa", Pilar III/V, item #8 da matriz,
+  // 2026-12): quantas recomendações (Best Seller + Drop) estão rodando com pelo menos 1 premissa
+  // assumida (sem lead time/estoque de segurança cadastrado, histórico insuficiente, etc. — ver
+  // avisos[] em cada SugestaoBestSeller/SugestaoDrop) — nunca escondido, pra não apresentar uma
+  // sugestão como mais confiável do que ela de fato é.
+  totalRecomendacoes: number;
+  recomendacoesComAviso: number;
   porGrupo: LinhaConsolidadaGrupo[];
   itensPriorizados: ItemPriorizado[];
   produtosFilaRevisaoCount: number;
@@ -1299,6 +1306,8 @@ export async function getVisaoConsolidadaCompras(filters: ComprasFiltro = {}): P
 
   const capitalImobilizadoTotal = [...porGrupoMap.values()].reduce((s, g) => s + g.capitalImobilizadoTotal, 0);
   const skusSemCustoCount = [...porGrupoMap.values()].reduce((s, g) => s + g.bestSeller.semCustoCount + g.drop.semCustoCount, 0);
+  const totalRecomendacoes = bsRows.length + dropRows.length;
+  const recomendacoesComAviso = bsRows.filter((r) => r.avisos.length > 0).length + dropRows.filter((r) => r.avisos.length > 0).length;
 
   return {
     horizonteDias,
@@ -1309,6 +1318,8 @@ export async function getVisaoConsolidadaCompras(filters: ComprasFiltro = {}): P
     quantidadeTotalSugerida,
     capitalImobilizadoTotal,
     skusSemCustoCount,
+    totalRecomendacoes,
+    recomendacoesComAviso,
     porGrupo: [...porGrupoMap.values()].sort((a, b) => b.valorEstimadoTotal - a.valorEstimadoTotal),
     itensPriorizados,
     produtosFilaRevisaoCount: filaRevisao.length,
