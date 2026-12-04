@@ -13,6 +13,7 @@ import {
   getLastSyncs,
   getNovosERecorrentesClientes,
   getVariacaoReceitaLiquidaPorGrupo,
+  getVisaoConsolidadaCompras,
 } from "@/lib/metrics";
 import {
   canSeeFinancials,
@@ -73,7 +74,7 @@ export default async function OverviewPage({
     grupoIn,
   };
   const dimension = parseDimension(rawParams);
-  const [kpi, salesByDimension, salesByColecao, salesByDayPerColecao, salesByDay, salesByDayPerStore, stores, marcas, tabelasPreco, colecoes, syncs, clientesNovosRecorrentes, variacaoGrupo] =
+  const [kpi, salesByDimension, salesByColecao, salesByDayPerColecao, salesByDay, salesByDayPerStore, stores, marcas, tabelasPreco, colecoes, syncs, clientesNovosRecorrentes, variacaoGrupo, visaoCompras] =
     await Promise.all([
       getKpiSummary(filters),
       getSalesByDimension(filters, dimension),
@@ -88,6 +89,12 @@ export default async function OverviewPage({
       getLastSyncs(),
       getNovosERecorrentesClientes(filters),
       getVariacaoReceitaLiquidaPorGrupo(filters),
+      // Capital imobilizado (Best Seller + Drop já classificados) — pedido de governança/BI
+      // (missão "evolução completa", Pilar III, 2026-12). Deliberadamente NÃO exibido no Mapa de
+      // Compras: Rodrigo pediu (2026-11-29) pra tirar todo valor financeiro daquela tela, foco só
+      // em quantidade física — a Visão Geral já mostra outros R$ (receita, devolução), então é o
+      // lugar coerente pra esse indicador.
+      getVisaoConsolidadaCompras({ grupoIn }),
     ]);
 
   const showFinancials = canSeeFinancials(user);
@@ -120,6 +127,17 @@ export default async function OverviewPage({
           />
         )}
         <StatTile label="Estoque atual" value={kpi.currentStock.toLocaleString("pt-BR")} />
+        {showFinancials && (
+          <StatTile
+            label="Capital imobilizado (Best Seller + Drop)"
+            value={formatBRL(visaoCompras.capitalImobilizadoTotal)}
+            subValue={
+              visaoCompras.skusSemCustoCount > 0
+                ? `${visaoCompras.skusSemCustoCount} SKU(s) sem custo cadastrado, não entram nesse total`
+                : undefined
+            }
+          />
+        )}
         <StatTile
           label="Devoluções"
           value={kpi.unitsReturned.toLocaleString("pt-BR")}

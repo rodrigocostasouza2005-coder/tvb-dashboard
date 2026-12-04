@@ -61,6 +61,11 @@ export type SugestaoBestSeller = {
   recebimentosUtilizaveis: number;
   quantidadeSugerida: number;
   valorEstimado: number | null;
+  // Capital imobilizado DESTE SKU hoje (estoqueDisponivelUtilizavel × custoUnitario) — diferente
+  // de valorEstimado, que é o valor da COMPRA sugerida. Null quando custoUnitario não foi
+  // resolvido (StockSnapshot.valorCusto ausente pro cod), nunca assumido como 0 (pedido de
+  // governança de dados: "capital imobilizado" na Visão Consolidada de Compras, 2026-12).
+  valorEstoqueAtual: number | null;
   confiavel: boolean;
   premissas: string[];
   avisos: string[];
@@ -141,6 +146,7 @@ export function calcularSugestaoBestSeller(input: InputBestSeller): SugestaoBest
 
   const coberturaAtualDias = input.vendaMediaDiaria > 0 ? estoqueDisponivelUtilizavel / input.vendaMediaDiaria : null;
   const valorEstimado = input.custoUnitario != null ? quantidadeSugerida * input.custoUnitario : null;
+  const valorEstoqueAtual = input.custoUnitario != null ? estoqueDisponivelUtilizavel * input.custoUnitario : null;
 
   return {
     cod: input.cod,
@@ -151,6 +157,7 @@ export function calcularSugestaoBestSeller(input: InputBestSeller): SugestaoBest
     recebimentosUtilizaveis,
     quantidadeSugerida,
     valorEstimado,
+    valorEstoqueAtual,
     confiavel,
     premissas,
     avisos,
@@ -189,6 +196,9 @@ export type SugestaoDrop = {
   faltanteEstimado: number;
   quantidadeSugerida: number | null;
   valorEstimado: number | null;
+  // Capital imobilizado DESTE SKU hoje (estoqueDisponivel × custoUnitario) — mesmo conceito de
+  // SugestaoBestSeller.valorEstoqueAtual, ver comentário lá.
+  valorEstoqueAtual: number | null;
   bloqueadoRecompra: boolean;
   precisaConfirmacaoHumana: boolean;
   premissas: string[];
@@ -272,6 +282,7 @@ export function calcularSugestaoDrop(input: InputDrop): SugestaoDrop {
 
   const valorEstimado =
     quantidadeSugerida != null && input.custoUnitario != null ? quantidadeSugerida * input.custoUnitario : null;
+  const valorEstoqueAtual = input.custoUnitario != null ? input.estoqueDisponivel * input.custoUnitario : null;
 
   return {
     cod: input.cod,
@@ -286,6 +297,7 @@ export function calcularSugestaoDrop(input: InputDrop): SugestaoDrop {
     faltanteEstimado,
     quantidadeSugerida,
     valorEstimado,
+    valorEstoqueAtual,
     bloqueadoRecompra,
     precisaConfirmacaoHumana,
     premissas,
@@ -1124,6 +1136,10 @@ export type LinhaConsolidadaGrupo = {
     coberturaDias: number | null;
     quantidadeSugerida: number;
     valorEstimado: number;
+    // Capital imobilizado (soma de valorEstoqueAtual dos cods deste grupo com custo conhecido —
+    // nunca trata custo ausente como 0, ver semCustoCount).
+    capitalImobilizado: number;
+    semCustoCount: number;
   };
   drop: {
     estoqueAtual: number;
@@ -1132,9 +1148,12 @@ export type LinhaConsolidadaGrupo = {
     valorEstimado: number;
     riscoRupturaCount: number;
     riscoSobraCount: number;
+    capitalImobilizado: number;
+    semCustoCount: number;
   };
   quantidadeSugeridaTotal: number;
   valorEstimadoTotal: number;
+  capitalImobilizadoTotal: number;
   // % desse grupo dentro da VERBA SUGERIDA TOTAL (soma de todos os grupos) — não do orçamento
   // configurado, que pode nem existir. "Participação no orçamento total" do pedido (seção 6) é
   // lido aqui como "participação no total de verba que a recomendação está sugerindo gastar".
@@ -1150,6 +1169,12 @@ export type VisaoConsolidadaCompras = {
   verbaSugeridaDrop: number;
   verbaSugeridaTotal: number;
   quantidadeTotalSugerida: number;
+  // Capital imobilizado = valor (custo) do estoque ATUAL de Best Seller + Drop já classificados —
+  // diferente de verbaSugeridaTotal (valor da COMPRA sugerida). skusSemCustoCount: quantos cods
+  // entraram no cálculo de estoque mas não tinham custoUnitario resolvido (StockSnapshot.valorCusto
+  // ausente) — nunca contado como R$0, sempre reportado separado (governança de dado, 2026-12).
+  capitalImobilizadoTotal: number;
+  skusSemCustoCount: number;
   porGrupo: LinhaConsolidadaGrupo[];
   itensPriorizados: ItemPriorizado[];
   produtosFilaRevisaoCount: number;
@@ -1185,10 +1210,11 @@ export async function getVisaoConsolidadaCompras(filters: ComprasFiltro = {}): P
     if (!g) {
       g = {
         grupo,
-        bestSeller: { estoqueAtual: 0, demandaPrevista: 0, coberturaDias: null, quantidadeSugerida: 0, valorEstimado: 0 },
-        drop: { estoqueAtual: 0, demandaPrevista: 0, quantidadeSugerida: 0, valorEstimado: 0, riscoRupturaCount: 0, riscoSobraCount: 0 },
+        bestSeller: { estoqueAtual: 0, demandaPrevista: 0, coberturaDias: null, quantidadeSugerida: 0, valorEstimado: 0, capitalImobilizado: 0, semCustoCount: 0 },
+        drop: { estoqueAtual: 0, demandaPrevista: 0, quantidadeSugerida: 0, valorEstimado: 0, riscoRupturaCount: 0, riscoSobraCount: 0, capitalImobilizado: 0, semCustoCount: 0 },
         quantidadeSugeridaTotal: 0,
         valorEstimadoTotal: 0,
+        capitalImobilizadoTotal: 0,
         participacaoVerbaSugeridaPct: null,
         diferencaDemandaEstoque: 0,
         indicador: "equilibrio",
@@ -1204,6 +1230,8 @@ export async function getVisaoConsolidadaCompras(filters: ComprasFiltro = {}): P
     g.bestSeller.demandaPrevista += r.demandaProjetadaHorizonte;
     g.bestSeller.quantidadeSugerida += r.quantidadeSugerida;
     g.bestSeller.valorEstimado += r.valorEstimado ?? 0;
+    if (r.valorEstoqueAtual != null) g.bestSeller.capitalImobilizado += r.valorEstoqueAtual;
+    else g.bestSeller.semCustoCount += 1;
   }
   for (const r of dropRows) {
     const g = grupoEntry(r.grupo);
@@ -1211,6 +1239,8 @@ export async function getVisaoConsolidadaCompras(filters: ComprasFiltro = {}): P
     g.drop.demandaPrevista += r.previsaoVendaAteFimJanela;
     g.drop.quantidadeSugerida += r.quantidadeSugerida ?? 0;
     g.drop.valorEstimado += r.valorEstimado ?? 0;
+    if (r.valorEstoqueAtual != null) g.drop.capitalImobilizado += r.valorEstoqueAtual;
+    else g.drop.semCustoCount += 1;
     if (r.riscoRuptura) g.drop.riscoRupturaCount += 1;
     if (r.riscoSobra) g.drop.riscoSobraCount += 1;
   }
@@ -1224,6 +1254,7 @@ export async function getVisaoConsolidadaCompras(filters: ComprasFiltro = {}): P
   for (const g of porGrupoMap.values()) {
     g.quantidadeSugeridaTotal = g.bestSeller.quantidadeSugerida + g.drop.quantidadeSugerida;
     g.valorEstimadoTotal = g.bestSeller.valorEstimado + g.drop.valorEstimado;
+    g.capitalImobilizadoTotal = g.bestSeller.capitalImobilizado + g.drop.capitalImobilizado;
     g.bestSeller.coberturaDias =
       g.bestSeller.demandaPrevista > 0 ? (g.bestSeller.estoqueAtual / g.bestSeller.demandaPrevista) * horizonteDias : null;
     const estoqueAtualTotal = g.bestSeller.estoqueAtual + g.drop.estoqueAtual;
@@ -1266,6 +1297,9 @@ export async function getVisaoConsolidadaCompras(filters: ComprasFiltro = {}): P
 
   const itensPriorizados = priorizarOrcamentoCompras(itensPriorizaveis, orcamentoTotalPlanejado);
 
+  const capitalImobilizadoTotal = [...porGrupoMap.values()].reduce((s, g) => s + g.capitalImobilizadoTotal, 0);
+  const skusSemCustoCount = [...porGrupoMap.values()].reduce((s, g) => s + g.bestSeller.semCustoCount + g.drop.semCustoCount, 0);
+
   return {
     horizonteDias,
     orcamentoTotalPlanejado,
@@ -1273,6 +1307,8 @@ export async function getVisaoConsolidadaCompras(filters: ComprasFiltro = {}): P
     verbaSugeridaDrop,
     verbaSugeridaTotal,
     quantidadeTotalSugerida,
+    capitalImobilizadoTotal,
+    skusSemCustoCount,
     porGrupo: [...porGrupoMap.values()].sort((a, b) => b.valorEstimadoTotal - a.valorEstimadoTotal),
     itensPriorizados,
     produtosFilaRevisaoCount: filaRevisao.length,
