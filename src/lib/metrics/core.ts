@@ -710,3 +710,62 @@ export async function getLastSyncs() {
     distinct: ["source"],
   });
 }
+
+export type ResumoFonteSync = {
+  source: string;
+  totalTentativas: number;
+  totalFalhas: number;
+  taxaSucessoPct: number | null;
+  duracaoMediaMs: number | null;
+};
+
+export type HistoricoSync = {
+  diasJanela: number;
+  porFonte: ResumoFonteSync[];
+  falhasRecentes: { source: string; startedAt: Date; finishedAt: Date | null; message: string | null }[];
+};
+
+// Tela própria de histórico de sync (missão "evolução completa do Radar", Pilar I, item #7 da
+// matriz de priorização) — a Visão Geral/sync-status-indicator.tsx só mostram a ÚLTIMA tentativa
+// de cada fonte (getLastSyncs acima); isso aqui agrega uma JANELA de dias, pra enxergar tendência
+// (fonte que falha direto vs. falha isolada) sem precisar abrir o banco. Puramente leitura de
+// SyncLog já existente — nenhuma tabela nova, nenhum cálculo de sync-runner.ts duplicado aqui.
+export async function getHistoricoSync(diasJanela = 14): Promise<HistoricoSync> {
+  const desde = new Date(Date.now() - diasJanela * 86_400_000);
+  const logs = await prisma.syncLog.findMany({
+    where: { startedAt: { gte: desde } },
+    select: { source: true, status: true, startedAt: true, finishedAt: true, message: true },
+    orderBy: { startedAt: "desc" },
+  });
+
+  const porFonteMap = new Map<string, { tentativas: number; falhas: number; duracoes: number[] }>();
+  for (const log of logs) {
+    const acc = porFonteMap.get(log.source) ?? { tentativas: 0, falhas: 0, duracoes: [] };
+    acc.tentativas += 1;
+    if (log.status === "FAILED") acc.falhas += 1;
+    // Math.max(0, ...): achado real (2026-12) — tentativas que falham em poucos ms (ex: erro de
+    // validação antes de qualquer operação real) às vezes têm finishedAt uns ms ANTES de
+    // startedAt (artefato de como sync-runner.ts captura os 2 timestamps no caminho de falha
+    // rápida, fora do escopo desta tela) — sem o clamp, a duração média ficava negativa, o que
+    // não existe de verdade (duração nunca é negativa, só muito próxima de 0).
+    if (log.finishedAt) acc.duracoes.push(Math.max(0, log.finishedAt.getTime() - log.startedAt.getTime()));
+    porFonteMap.set(log.source, acc);
+  }
+
+  const porFonte: ResumoFonteSync[] = [...porFonteMap.entries()]
+    .map(([source, acc]) => ({
+      source,
+      totalTentativas: acc.tentativas,
+      totalFalhas: acc.falhas,
+      taxaSucessoPct: acc.tentativas > 0 ? ((acc.tentativas - acc.falhas) / acc.tentativas) * 100 : null,
+      duracaoMediaMs: acc.duracoes.length > 0 ? acc.duracoes.reduce((s, d) => s + d, 0) / acc.duracoes.length : null,
+    }))
+    .sort((a, b) => b.totalFalhas - a.totalFalhas);
+
+  const falhasRecentes = logs
+    .filter((l) => l.status === "FAILED")
+    .slice(0, 50)
+    .map((l) => ({ source: l.source, startedAt: l.startedAt, finishedAt: l.finishedAt, message: l.message }));
+
+  return { diasJanela, porFonte, falhasRecentes };
+}
