@@ -76,7 +76,7 @@ export default async function OverviewPage({
     grupoIn,
   };
   const dimension = parseDimension(rawParams);
-  const [kpi, salesByDimension, salesByColecao, salesByDayPerColecao, salesByDay, salesByDayPerStore, stores, marcas, tabelasPreco, colecoes, syncs, clientesNovosRecorrentes, variacaoGrupo, visaoCompras, kpiB2B, kpiB2C, visaoDistribuicao] =
+  const [kpi, salesByDimension, salesByColecao, salesByDayPerColecao, salesByDay, salesByDayPerStore, stores, marcas, tabelasPreco, colecoes, syncs, clientesNovosRecorrentes, variacaoGrupo, visaoCompras, kpiPedidos, visaoDistribuicao] =
     await Promise.all([
       getKpiSummary(filters),
       getSalesByDimension(filters, dimension),
@@ -97,13 +97,19 @@ export default async function OverviewPage({
       // em quantidade física — a Visão Geral já mostra outros R$ (receita, devolução), então é o
       // lugar coerente pra esse indicador.
       getVisaoConsolidadaCompras({ grupoIn }),
-      // Ticket médio + participação por canal (Pilar IV, item #3 da matriz de priorização) —
-      // reaproveita getMonthlySnapshotKpi (já usado e testado na Lâmina Mensal, conta PEDIDO
-      // distinto via storeId+dapicVendaId, não linha de item). Pedindo só b2b/b2c (não "todos")
-      // evita uma 3ª query: "todos" = soma exata de b2b+b2c (partição completa, confirmado na
-      // auditoria "melhora tudo" 2026-12 — b2b+b2c bate exatamente com o total sem filtro de canal).
-      getMonthlySnapshotKpi(filters, "b2b"),
-      getMonthlySnapshotKpi(filters, "b2c"),
+      // Ticket médio (Pilar IV, item #3 da matriz de priorização) — reaproveita
+      // getMonthlySnapshotKpi (já usado/testado na Lâmina Mensal, conta PEDIDO distinto via
+      // storeId+dapicVendaId, não linha de item).
+      //
+      // Achado real (2026-12, revisão do Rodrigo no Preview): a Visão Geral usa
+      // allowedTabelasPreco = getTabelaPrecoRestrictionSemAtacado(user) — ou seja, "Tabela
+      // atacado" já é excluída de TODOS os números desta página por regra estabelecida (atacado
+      // fica isolado na própria aba, nunca misturado no resto do Radar). Isso significa que
+      // "participação por canal B2B/B2C" aqui SEMPRE mostraria Atacado=0%, não por falta de venda
+      // real, mas porque o filtro de base já removeu esse dado antes de qualquer classificação de
+      // canal rodar — métrica estruturalmente enganosa, removida. canal="todos" (não mais
+      // b2b+b2c separados) é o número certo pra ticket médio nesse escopo.
+      getMonthlySnapshotKpi(filters, "todos"),
       // Ruptura silenciosa (Pilar II, item #5 da matriz) — produto com estoque, mas faltando
       // tamanho que vendeu nos últimos 90 dias. Hoje só aparecia dentro da aba Inteligência de
       // Distribuição; expor aqui também pra não depender de abrir aquela tela pra notar o risco.
@@ -119,11 +125,7 @@ export default async function OverviewPage({
   // Ticket médio usa receita BRUTA / pedidos, nunca líquida — mesma regra documentada em
   // lamina-mensal/page.tsx (devolução do mês pode ser de pedido de mês anterior, dividir líquida
   // pelo nº de pedidos deste período puxaria o ticket pra baixo sem relação real).
-  const orderCountTotal = kpiB2B.orderCount + kpiB2C.orderCount;
-  const revenueBrutaTotal = kpiB2B.revenueBruta + kpiB2C.revenueBruta;
-  const ticketMedio = orderCountTotal > 0 ? revenueBrutaTotal / orderCountTotal : null;
-  const participacaoB2B = revenueBrutaTotal > 0 ? (kpiB2B.revenueBruta / revenueBrutaTotal) * 100 : null;
-  const participacaoB2C = revenueBrutaTotal > 0 ? (kpiB2C.revenueBruta / revenueBrutaTotal) * 100 : null;
+  const ticketMedio = kpiPedidos.orderCount > 0 ? kpiPedidos.revenueBruta / kpiPedidos.orderCount : null;
 
   return (
     <div>
@@ -156,7 +158,7 @@ export default async function OverviewPage({
             />
           )}
           {showFinancials && ticketMedio != null && (
-            <StatTile label="Ticket médio" value={formatBRL(ticketMedio)} subValue={`${orderCountTotal.toLocaleString("pt-BR")} pedidos`} />
+            <StatTile label="Ticket médio" value={formatBRL(ticketMedio)} subValue={`${kpiPedidos.orderCount.toLocaleString("pt-BR")} pedidos`} />
           )}
           <StatTile
             label="Devoluções"
@@ -167,19 +169,6 @@ export default async function OverviewPage({
         </div>
       </section>
 
-      {showFinancials && (participacaoB2C != null || participacaoB2B != null) && (
-        <section className="mb-6">
-          <h2 className="mb-2 text-xs font-medium uppercase tracking-wide text-[var(--text-muted)]">Canal</h2>
-          <div className="grid grid-cols-2 gap-4 sm:grid-cols-5">
-            {participacaoB2C != null && (
-              <StatTile label="Participação Varejo (B2C)" value={`${participacaoB2C.toFixed(1)}%`} subValue={formatBRL(kpiB2C.revenueBruta)} />
-            )}
-            {participacaoB2B != null && (
-              <StatTile label="Participação Atacado (B2B)" value={`${participacaoB2B.toFixed(1)}%`} subValue={formatBRL(kpiB2B.revenueBruta)} />
-            )}
-          </div>
-        </section>
-      )}
 
       <section className="mb-6">
         <h2 className="mb-2 text-xs font-medium uppercase tracking-wide text-[var(--text-muted)]">Estoque</h2>
