@@ -231,21 +231,30 @@ export async function getAtacadoCidades(filters: DashboardFilters) {
     AND: [await canalWhere("b2b")],
   };
 
+  // Mesmo fix de getAtacadoClientes (storeId+dapicVendaId no "by", não _count:{dapicVendaId} sem
+  // storeId): dapicVendaId só é único JUNTO com storeId (@@unique([storeId, dapicVendaId,
+  // itemIndex]) em Sale) — Atacado soma 2 lojas (CD+ATACADO), e um mesmo número de dapicVendaId
+  // pode existir nas duas. _count:{dapicVendaId} contava toda LINHA/item como 1 pedido e ainda
+  // colidia pedidos de lojas diferentes com o mesmo número — incluindo storeId+dapicVendaId no
+  // "by" faz o Postgres colapsar por pedido de verdade ANTES de agregar por cidade/estado.
   const rows = await prisma.sale.groupBy({
-    by: ["cidade", "estado"],
+    by: ["cidade", "estado", "storeId", "dapicVendaId"],
     where,
     _sum: { quantidade: true, valorTotalLiquido: true },
-    _count: { dapicVendaId: true },
-    orderBy: { _sum: { valorTotalLiquido: "desc" } },
   });
 
-  const mapped = rows.map(r => ({
-    cidade: r.cidade ?? "—",
-    estado: r.estado ?? "—",
-    unidades: r._sum.quantidade ?? 0,
-    receita: r._sum.valorTotalLiquido ?? 0,
-    pedidos: r._count.dapicVendaId,
-  }));
+  const porCidadeEstado = new Map<string, { cidade: string; estado: string; unidades: number; receita: number; pedidos: number }>();
+  for (const r of rows) {
+    const cidade = r.cidade ?? "—";
+    const estado = r.estado ?? "—";
+    const key = `${cidade}::${estado}`;
+    const acc = porCidadeEstado.get(key) ?? { cidade, estado, unidades: 0, receita: 0, pedidos: 0 };
+    acc.unidades += r._sum.quantidade ?? 0;
+    acc.receita += r._sum.valorTotalLiquido ?? 0;
+    acc.pedidos += 1;
+    porCidadeEstado.set(key, acc);
+  }
+  const mapped = [...porCidadeEstado.values()].sort((a, b) => b.receita - a.receita);
 
   return {
     rows: mapped,

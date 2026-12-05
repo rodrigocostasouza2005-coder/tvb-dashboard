@@ -1498,13 +1498,15 @@ export async function getSiteVarejoCidades(filters: DashboardFilters) {
   // Devolução no mesmo recorte do mapa — pedido do Rodrigo em 2026-10-06 pra mostrar o total
   // líquido do Site ao lado do bruto. Só o TOTAL, não por estado: Return não tem campo
   // estado/cidade (limitação de schema, não dá pra ratear a devolução no mapa por UF).
+  // Mesmo fix de getAtacadoCidades/getAtacadoClientes: _count:{dapicVendaId} sem o campo no "by"
+  // contava toda LINHA/item de um pedido como 1 pedido (um pedido com 5 SKUs virava "5 pedidos").
+  // Incluindo dapicVendaId no "by", o Postgres colapsa por pedido de verdade antes de agregar por
+  // cidade/estado — storeId é constante aqui (só a loja CD), então não precisa entrar no "by".
   const [rows, devolucao] = await Promise.all([
     prisma.sale.groupBy({
-      by: ["cidade", "estado"],
+      by: ["cidade", "estado", "dapicVendaId"],
       where,
       _sum: { quantidade: true, valorTotalLiquido: true },
-      _count: { dapicVendaId: true },
-      orderBy: { _sum: { valorTotalLiquido: "desc" } },
     }),
     prisma.return.aggregate({
       where: siteVarejoReturnWhere(filters, cdStore.id),
@@ -1512,13 +1514,18 @@ export async function getSiteVarejoCidades(filters: DashboardFilters) {
     }),
   ]);
 
-  const mapped = rows.map(r => ({
-    cidade: r.cidade ?? "—",
-    estado: r.estado ?? "—",
-    unidades: r._sum.quantidade ?? 0,
-    receita: r._sum.valorTotalLiquido ?? 0,
-    pedidos: r._count.dapicVendaId,
-  }));
+  const porCidadeEstado = new Map<string, { cidade: string; estado: string; unidades: number; receita: number; pedidos: number }>();
+  for (const r of rows) {
+    const cidade = r.cidade ?? "—";
+    const estado = r.estado ?? "—";
+    const key = `${cidade}::${estado}`;
+    const acc = porCidadeEstado.get(key) ?? { cidade, estado, unidades: 0, receita: 0, pedidos: 0 };
+    acc.unidades += r._sum.quantidade ?? 0;
+    acc.receita += r._sum.valorTotalLiquido ?? 0;
+    acc.pedidos += 1;
+    porCidadeEstado.set(key, acc);
+  }
+  const mapped = [...porCidadeEstado.values()].sort((a, b) => b.receita - a.receita);
 
   return {
     rows: mapped,
