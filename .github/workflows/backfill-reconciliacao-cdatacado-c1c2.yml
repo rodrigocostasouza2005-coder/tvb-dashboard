@@ -1,0 +1,42 @@
+name: Backfill reconciliação Sale<->Return cd-atacado (C1/C2)
+
+# Grava Return.vinculoSaleId pros pares C1/C2 já classificados (ver
+# docs/etapa8-reconciliacao-cdatacado-detalhamento.md e
+# scripts/backfill-reconciliacao-cdatacado-c1c2.ts) — toca dado financeiro real. Mesmo padrão de
+# diagnostico-prospeccao.yml: DATABASE_URL injetado como secret do GitHub, nunca passa pela
+# camada HTTP da aplicação. workflow_dispatch só (nunca roda em push/schedule) e "dry_run" começa
+# marcado true de propósito — precisa ser explicitamente desmarcado pra gravar de verdade.
+#
+# NÃO DISPARAR sem aprovação explícita do Rodrigo — ver aviso no PR que introduziu este arquivo.
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "true = só simula (nada é gravado); false = grava vinculoSaleId de verdade"
+        required: true
+        default: "true"
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  backfill:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - name: Rodar backfill (dry-run por padrão)
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: |
+          if [ "${{ inputs.dry_run }}" = "false" ]; then
+            npx tsx scripts/backfill-reconciliacao-cdatacado-c1c2.ts --apply
+          else
+            npx tsx scripts/backfill-reconciliacao-cdatacado-c1c2.ts --dry-run
+          fi
