@@ -178,18 +178,27 @@ export default async function OverviewPage({
             <StatTile
               label="Capital imobilizado (Best Seller + Drop)"
               value={formatBRL(visaoCompras.capitalImobilizadoTotal)}
-              subValue={
+              subValue={[
                 visaoCompras.skusSemCustoCount > 0
                   ? `${visaoCompras.skusSemCustoCount} SKU(s) sem custo cadastrado, não entram nesse total`
-                  : undefined
-              }
+                  : null,
+                // Empresa toda por design (mesmo comportamento do Mapa de Compras) — avisa aqui
+                // porque o card ao lado (Estoque atual) responde a loja/marca/tabela normalmente,
+                // e sem o aviso parece bug quando o filtro muda e o número não acompanha.
+                "Empresa toda — não filtra por loja/marca/tabela de preço",
+              ]
+                .filter(Boolean)
+                .join(" · ")}
             />
           )}
           <a href="/dashboard/distribuicao-estoque" className="block">
             <StatTile
               label="Ruptura silenciosa"
               value={visaoDistribuicao.produtosGradeIncompleta.toLocaleString("pt-BR")}
-              subValue="produtos com tamanho vendido nos últimos 90 dias e 0 em estoque — ver Distribuição"
+              // Filtra por loja, mas não por marca/tabela de preço (limitação herdada de
+              // Distribuição — ComparacaoFiltro não tem esses campos) — avisa pra não parecer bug
+              // quando só esses 2 filtros mudam e o número não acompanha.
+              subValue="produtos com tamanho vendido nos últimos 90 dias e 0 em estoque — ver Distribuição. Filtra por loja; não filtra por marca/tabela de preço"
               status={visaoDistribuicao.produtosGradeIncompleta > 0 ? "warning" : "good"}
             />
           </a>
