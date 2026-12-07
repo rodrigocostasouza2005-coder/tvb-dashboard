@@ -195,6 +195,16 @@ const BLOCKED_BY_DEFAULT_FOR_VENDEDOR: TabKey[] = [
   // Diagnóstico operacional de sync (histórico de falha por fonte) — mesmo padrão de Performance,
   // não é dado relevante pro vendedor de loja física.
   "qualidade-dados",
+  // Achado na auditoria "evolução completa" (2026-12-07): Mapa de Compras não tinha NENHUMA
+  // restrição de loja/marca/tabela — inconsistente com as telas-irmãs do mesmo menu
+  // (distribuicao-estoque/planejamento-estoque, que restringem por getStoreRestriction). Diferença
+  // real: as funções de métrica por trás do Mapa de Compras (getMapaDeComprasDetalhado,
+  // getVisaoConsolidadaCompras, compras-inteligencia.ts) são deliberadamente EMPRESA TODA — nem
+  // têm campo storeIds/marcas/tabelasPreco (decisão de produto, "quanto comprar" é sempre
+  // consolidado) — não dá pra "restringir por loja" sem reescrever o motor de recomendação de
+  // compra. Rodrigo confirmou (2026-12-07): bloquear por padrão, mesmo padrão de Performance/
+  // Black Friday/Analytics do Site/Qualidade de Dados — admin libera manualmente se quiser.
+  "mapa-compras",
 ];
 
 export function defaultAllowedTabs(role: Role): TabKey[] {
