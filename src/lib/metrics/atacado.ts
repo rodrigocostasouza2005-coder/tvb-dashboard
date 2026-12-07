@@ -166,7 +166,11 @@ export async function getAtacadoVendas(filters: DashboardFilters) {
   };
 
   const [agg, byMonthRaw, topGrupos] = await Promise.all([
-    prisma.sale.aggregate({ where, _sum: { quantidade: true, valorTotalLiquido: true }, _count: { dapicVendaId: true } }),
+    // _count: { dapicVendaId: true } removido (achado 2026-12-07, varredura sistemática): nunca
+    // era lido — "pedidos" de verdade vem da query distinct storeId+dapicVendaId abaixo, não daqui
+    // (contar dapicVendaId sozinho, sem storeId, inflaria/subcontaria pedidos nessa aba de Atacado,
+    // mesmo bug já corrigido em getAtacadoCidades/getAtacadoClientes nesta sessão).
+    prisma.sale.aggregate({ where, _sum: { quantidade: true, valorTotalLiquido: true } }),
     // Por mês, não por dia — e ignora filters.from/to de propósito (pedido do Rodrigo em
     // 2026-09-25, mesmo padrão das outras seções mensais do Radar, ex: "Vendas mensais por
     // família"): a evolução de receita não deve sumir/ficar ilegível quando o filtro de data é
