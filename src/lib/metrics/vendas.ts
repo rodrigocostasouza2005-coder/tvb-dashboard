@@ -1426,7 +1426,25 @@ export async function getGiftsByDayByStore(filters: DashboardFilters) {
 // Exclui a coleção "BESTSELLER" (linha permanente/best-seller marcada assim no DAPIC) — esses
 // produtos naturalmente têm bastante estoque e podem ter uma janela de 30d fraca por acaso, mas
 // não são o que precisa de incentivo (Rodrigo confirmou em 2026-08-10, ex: Ultra Light Black).
-export async function getTopParaIncentivar(dias = 30, limit = 10, storeIds?: string[], grupoIn?: string[]) {
+// Correção 2026-12-07 (achado da auditoria "evolução completa"): faltavam marcas/tabelasPreco —
+// a página de Resumo do Dia calcula allowedMarcas/allowedTabelasPreco (getMarcaRestriction/
+// getTabelaPrecoRestrictionSemAtacado) e aplica em getVendasHojeComComparacao/
+// getMaisVendidosSemana, mas não tinha como passar pra cá (a função nem aceitava os parâmetros).
+// Confirmado com o Rodrigo: contas reais (gestao@tvbshorts.com, vendedor@tvbshorts.com) têm
+// allowedTabelasPreco restrito — sem esse filtro, "Produtos parados" misturava tabela de preço
+// que o usuário não deveria ver (ex: Tabela atacado/Black Friday) com o resto da tela corretamente
+// restrita. `marcas` só entra no lado de Sale (StockSnapshot não tem campo marca — mesma limitação
+// estrutural de stockWhere/getStockVsSales; hoje nenhum usuário real tem allowedMarcas restrito,
+// então essa lacuna específica não tem impacto confirmado ainda, mas o parâmetro já existe pronto
+// pro dia que precisar).
+export async function getTopParaIncentivar(
+  dias = 30,
+  limit = 10,
+  storeIds?: string[],
+  grupoIn?: string[],
+  marcas?: string[],
+  tabelasPreco?: string[]
+) {
   const desde = new Date();
   desde.setDate(desde.getDate() - dias);
 
@@ -1444,7 +1462,7 @@ export async function getTopParaIncentivar(dias = 30, limit = 10, storeIds?: str
     // prática nunca pegava venda além de "agora" de qualquer jeito).
     prisma.sale.groupBy({
       by: ["produto"],
-      where: saleWhere({ storeIds, grupoIn, from: desde, to: new Date() }),
+      where: saleWhere({ storeIds, grupoIn, marcas, tabelasPreco, from: desde, to: new Date() }),
       _sum: { quantidade: true },
     }),
   ]);
