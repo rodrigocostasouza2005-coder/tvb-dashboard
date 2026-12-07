@@ -637,17 +637,26 @@ export async function getFollowUpPosCompra(filters: DashboardFilters, vendedor?:
     // Pendente = ainda não marcado como tratado (2026-10-02, pedido do Rodrigo: clicar em
     // Follow-up deve tirar o item da lista de pendências de verdade, não só mostrar um ✓ e
     // deixar a linha pra sempre — diferente de Sugestões, que continua com o comportamento
-    // antigo). "chave" é o dapicVendaId da venda específica que gerou aquele follow-up (ver
-    // c.dapicVendaId abaixo), então marcar 1 follow-up nunca esconde outro follow-up pendente do
-    // mesmo cliente (venda diferente = chave diferente).
+    // antigo). "chave" é storeId+dapicVendaId da venda específica que gerou aquele follow-up (ver
+    // c.storeId/c.dapicVendaId abaixo), então marcar 1 follow-up nunca esconde outro follow-up
+    // pendente do mesmo cliente (venda diferente = chave diferente). Correção 2026-12-07 (achado
+    // da auditoria "evolução completa"): antes a chave era só dapicVendaId, que só é único JUNTO
+    // com storeId (@@unique([storeId, dapicVendaId, itemIndex]) em Sale) — confirmado com dado
+    // real do dev: 4 colisões reais de dapicVendaId entre lojas diferentes do mesmo cliente.
     prisma.contatoMarcado.findMany({ where: { tipo: "followup", cliente: { in: nomes } }, select: { cliente: true, chave: true } }),
   ]);
   const cadastroByNome = new Map(cadastros.map((c) => [c.nome, c]));
   const chavesMarcadas = new Set(jaMarcados.map((m) => `${m.cliente}\x00${m.chave}`));
 
   const now = new Date();
+  // Checa os dois formatos de chave: o novo (`storeId::dapicVendaId`, corrigido 2026-12-07) E o
+  // antigo (`dapicVendaId` sozinho) — sem isso, todo ContatoMarcado gravado ANTES deste fix
+  // reapareceria como pendente depois do deploy (chave antiga nunca bate com o formato novo).
+  // Compatibilidade retroativa só de leitura: nada é regravado, nenhuma linha antiga é tocada.
+  const jaFoiMarcado = (c: { nome: string; storeId: string; dapicVendaId: number }) =>
+    chavesMarcadas.has(`${c.nome}\x00${c.dapicVendaId}`) || chavesMarcadas.has(`${c.nome}\x00${c.storeId}::${c.dapicVendaId}`);
   const base = [...porCliente.values()]
-    .filter((c) => !chavesMarcadas.has(`${c.nome}\x00${c.dapicVendaId}`))
+    .filter((c) => !jaFoiMarcado(c))
     .map((c) => {
       const cad = cadastroByNome.get(c.nome);
       return {
