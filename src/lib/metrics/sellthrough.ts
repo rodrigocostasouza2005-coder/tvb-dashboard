@@ -160,12 +160,21 @@ export async function getSellthroughByColecao(
   // venda como tabelaPreco/cliente/vendedor) — por isso o where de Sale e o de Gift não podem
   // mais compartilhar o mesmo objeto agora que tabelasPreco entrou no filtro (adicionar
   // tabelaPreco ao where de Gift quebraria em tempo de compilação, campo não existe no model).
-  const saleWhereColl = {
+  // Correção 2026-12-07 (achado da auditoria "evolução completa"): marca/tabelaPreco estritos
+  // aqui, sem o OR-com-null que saleWhere() (core.ts) exige pra esses 2 campos — null é "dado
+  // ainda não inferido", nunca "marca/tabela proibida" (mesma regra central, achado de 2026-11-14
+  // pra Return). Validado contra o dev: 59,1% das vendas com coleção preenchida têm
+  // tabelaPreco=null — filtrar por Tabela de Preço perdia a maioria das vendas reais do cálculo.
+  const orConditionsColl: Prisma.SaleWhereInput[] = [];
+  if (filters.marcas !== undefined) orConditionsColl.push({ OR: [{ marca: { in: filters.marcas } }, { marca: null }] });
+  if (filters.tabelasPreco !== undefined) {
+    orConditionsColl.push({ OR: [{ tabelaPreco: { in: filters.tabelasPreco } }, { tabelaPreco: null }] });
+  }
+  const saleWhereColl: Prisma.SaleWhereInput = {
     colecao: { not: null as string | null },
     ...(filters.storeIds !== undefined ? { storeId: { in: filters.storeIds } } : {}),
-    ...(filters.marcas !== undefined ? { marca: { in: filters.marcas } } : {}),
     ...(filters.grupoIn ? { grupo: { in: filters.grupoIn } } : {}),
-    ...(filters.tabelasPreco !== undefined ? { tabelaPreco: { in: filters.tabelasPreco } } : {}),
+    ...(orConditionsColl.length ? { AND: orConditionsColl } : {}),
   };
   const giftWhereColl = {
     colecao: { not: null as string | null },
@@ -263,12 +272,18 @@ export async function getSellthroughColecaoDetalhe(
   // Sale tem tabelaPreco, Gift não — mesmo motivo documentado em getSellthroughByColecao acima.
   // Por isso 2 objetos de where separados (compartilhavam 1 só antes de tabelasPreco existir
   // aqui).
-  const saleWhereDet = {
+  // Correção 2026-12-07 (mesmo achado de getSellthroughByColecao acima): marca/tabelaPreco
+  // precisam do OR-com-null que saleWhere() exige — null é "dado ainda não inferido".
+  const orConditionsDet: Prisma.SaleWhereInput[] = [];
+  if (filters.marcas !== undefined) orConditionsDet.push({ OR: [{ marca: { in: filters.marcas } }, { marca: null }] });
+  if (filters.tabelasPreco !== undefined) {
+    orConditionsDet.push({ OR: [{ tabelaPreco: { in: filters.tabelasPreco } }, { tabelaPreco: null }] });
+  }
+  const saleWhereDet: Prisma.SaleWhereInput = {
     ...colecaoFilter,
     ...(filters.storeIds !== undefined ? { storeId: { in: filters.storeIds } } : {}),
-    ...(filters.marcas !== undefined ? { marca: { in: filters.marcas } } : {}),
     ...(filters.grupoIn ? { grupo: { in: filters.grupoIn } } : {}),
-    ...(filters.tabelasPreco !== undefined ? { tabelaPreco: { in: filters.tabelasPreco } } : {}),
+    ...(orConditionsDet.length ? { AND: orConditionsDet } : {}),
   };
   const giftWhereDet = {
     ...colecaoFilter,

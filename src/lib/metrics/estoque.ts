@@ -838,7 +838,14 @@ export async function getStockAging(
         status: { not: "Cancelada" },
         storeId: { in: storeIds },
         cod: { in: cods },
-        ...(filters.tabelasPreco !== undefined ? { tabelaPreco: { in: filters.tabelasPreco } } : {}),
+        // Correção 2026-12-07 (achado da auditoria "evolução completa"): tabelaPreco estrita aqui,
+        // sem o OR-com-null que saleWhere() exige (null = dado ainda não inferido, nunca "tabela
+        // proibida"). Validado contra o dev: boa parte das vendas tem tabelaPreco=null — filtrar
+        // Envelhecimento por Tabela de Preço perdia essas vendas no cálculo de 1ª/última
+        // venda/total vendido por linha.
+        ...(filters.tabelasPreco !== undefined
+          ? { OR: [{ tabelaPreco: { in: filters.tabelasPreco } }, { tabelaPreco: null }] }
+          : {}),
       },
       _min: { saleDate: true },
       _max: { saleDate: true },

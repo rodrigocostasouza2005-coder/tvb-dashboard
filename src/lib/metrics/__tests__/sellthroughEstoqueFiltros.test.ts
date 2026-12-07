@@ -45,22 +45,35 @@ describe("getSellthroughByColecao — filtro de Loja e Tabela de Preço", () => 
     expect(returnGroupBy.mock.calls[0][0].where).toMatchObject({ storeId: { in: ["loja-1"] } });
   });
 
-  it("tabelasPreco entra no where de Sale, mas NUNCA no de Stock (StockSnapshot não tem esse campo)", async () => {
+  it("tabelasPreco entra no where de Sale (com OR-null), mas NUNCA no de Stock (StockSnapshot não tem esse campo)", async () => {
     const { getSellthroughByColecao } = await import("../sellthrough");
     await getSellthroughByColecao({ storeIds: undefined, marcas: undefined, grupoIn: undefined, tabelasPreco: ["VAREJO"] });
 
-    expect(saleGroupBy.mock.calls[0][0].where).toMatchObject({ tabelaPreco: { in: ["VAREJO"] } });
+    // Correção 2026-12-07: tabelaPreco entra via OR-com-null (null = dado ainda não inferido,
+    // nunca "tabela proibida"), não mais estrito — ver saleWhere() em core.ts, mesma regra.
+    const condicoes = saleGroupBy.mock.calls[0][0].where.AND as Record<string, unknown>[];
+    const condTabela = condicoes.find((c) => "OR" in c) as { OR: Record<string, unknown>[] };
+    expect(condTabela.OR).toEqual(expect.arrayContaining([{ tabelaPreco: { in: ["VAREJO"] } }, { tabelaPreco: null }]));
     expect(stockSnapshotGroupBy.mock.calls[0][0].where).not.toHaveProperty("tabelaPreco");
     // Gift tampouco tem tabelaPreco no schema.
     expect(giftGroupBy.mock.calls[0][0].where).not.toHaveProperty("tabelaPreco");
   });
 
-  it("sem filtro nenhum, nenhum where extra de storeId/tabelaPreco é adicionado (comportamento anterior preservado)", async () => {
+  it("marca também entra via OR-com-null (mesmo achado/regra de tabelaPreco)", async () => {
+    const { getSellthroughByColecao } = await import("../sellthrough");
+    await getSellthroughByColecao({ storeIds: undefined, marcas: ["TVBSHORTS"], grupoIn: undefined, tabelasPreco: undefined });
+
+    const condicoes = saleGroupBy.mock.calls[0][0].where.AND as Record<string, unknown>[];
+    const condMarca = condicoes.find((c) => "OR" in c) as { OR: Record<string, unknown>[] };
+    expect(condMarca.OR).toEqual(expect.arrayContaining([{ marca: { in: ["TVBSHORTS"] } }, { marca: null }]));
+  });
+
+  it("sem filtro nenhum, nenhum where extra de storeId/AND é adicionado (comportamento anterior preservado)", async () => {
     const { getSellthroughByColecao } = await import("../sellthrough");
     await getSellthroughByColecao({ storeIds: undefined, marcas: undefined, grupoIn: undefined, tabelasPreco: undefined });
 
     expect(saleGroupBy.mock.calls[0][0].where).not.toHaveProperty("storeId");
-    expect(saleGroupBy.mock.calls[0][0].where).not.toHaveProperty("tabelaPreco");
+    expect(saleGroupBy.mock.calls[0][0].where).not.toHaveProperty("AND");
   });
 });
 
@@ -72,7 +85,11 @@ describe("getSellthroughColecaoDetalhe — mesmos filtros do nível coleção", 
       "Verão 27"
     );
 
-    expect(saleGroupBy.mock.calls[0][0].where).toMatchObject({ storeId: { in: ["loja-1"] }, tabelaPreco: { in: ["VAREJO"] } });
+    expect(saleGroupBy.mock.calls[0][0].where).toMatchObject({ storeId: { in: ["loja-1"] } });
+    // Correção 2026-12-07: tabelaPreco via OR-com-null, mesma regra de getSellthroughByColecao.
+    const condicoes = saleGroupBy.mock.calls[0][0].where.AND as Record<string, unknown>[];
+    const condTabela = condicoes.find((c) => "OR" in c) as { OR: Record<string, unknown>[] };
+    expect(condTabela.OR).toEqual(expect.arrayContaining([{ tabelaPreco: { in: ["VAREJO"] } }, { tabelaPreco: null }]));
     expect(returnGroupBy.mock.calls[0][0].where).toMatchObject({ storeId: { in: ["loja-1"] } });
     expect(stockSnapshotGroupBy.mock.calls[0][0].where).toMatchObject({ storeId: { in: ["loja-1"] } });
     expect(stockSnapshotGroupBy.mock.calls[0][0].where).not.toHaveProperty("tabelaPreco");
