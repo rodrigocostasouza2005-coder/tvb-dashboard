@@ -96,12 +96,23 @@ export default async function QualidadeDadosPage() {
       <section>
         <h2 className="mb-3 text-sm font-medium text-[var(--text-secondary)]">
           Falhas recentes
-          {historico.falhasRecentes.length > 0 && (
+          {historico.totalFalhasNaJanela > 0 && (
             <span className="ml-2 rounded-full bg-[var(--border)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--text-secondary)]">
-              {historico.falhasRecentes.length}
+              {historico.totalFalhasNaJanela}
             </span>
           )}
         </h2>
+        {
+          // Achado da auditoria "evolução completa": a lista abaixo mostra só as 50 mais
+          // recentes (ver falhasRecentes em core.ts), mas o badge acima já usa o total real
+          // (totalFalhasNaJanela) — esse aviso cobre o caso raro de o total passar de 50, pra
+          // nunca esconder que a lista está incompleta.
+          historico.totalFalhasNaJanela > historico.falhasRecentes.length && (
+            <p className="mb-2 text-xs text-[var(--status-warning)]">
+              Mostrando as 50 falhas mais recentes de {historico.totalFalhasNaJanela} no total da janela.
+            </p>
+          )
+        }
         {historico.falhasRecentes.length === 0 ? (
           <StatTile label="Falhas nos últimos 14 dias" value="0" status="good" />
         ) : (

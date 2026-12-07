@@ -45,6 +45,28 @@ describe("getHistoricoSync", () => {
 
     expect(r.falhasRecentes).toHaveLength(2);
     expect(r.falhasRecentes.map((f) => f.message)).toEqual(["erro B", "erro A"]);
+    expect(r.totalFalhasNaJanela).toBe(2);
+  });
+
+  // Achado da auditoria "evolução completa" (2026-12): falhasRecentes corta em 50 (achado
+  // deliberado de performance), mas sem totalFalhasNaJanela o badge da UI mostrava "50" sem
+  // indicar que o total real era maior — truncamento sem aviso, contra o princípio desta sessão
+  // de nunca esconder dado sem avisar.
+  it("totalFalhasNaJanela reflete o total real, mesmo quando falhasRecentes corta em 50", async () => {
+    const logs = Array.from({ length: 60 }, (_, i) => ({
+      source: "SALES",
+      status: "FAILED" as const,
+      startedAt: new Date(`2026-12-01T${String(i % 24).padStart(2, "0")}:00:00Z`),
+      finishedAt: new Date(`2026-12-01T${String(i % 24).padStart(2, "0")}:00:05Z`),
+      message: `erro ${i}`,
+    }));
+    syncLogFindMany.mockResolvedValue(logs);
+
+    const { getHistoricoSync } = await import("../core");
+    const r = await getHistoricoSync(14);
+
+    expect(r.falhasRecentes).toHaveLength(50);
+    expect(r.totalFalhasNaJanela).toBe(60);
   });
 
   it("fonte sem nenhuma tentativa no período não aparece em porFonte (nunca inventa linha vazia)", async () => {

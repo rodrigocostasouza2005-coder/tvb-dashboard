@@ -723,6 +723,12 @@ export type HistoricoSync = {
   diasJanela: number;
   porFonte: ResumoFonteSync[];
   falhasRecentes: { source: string; startedAt: Date; finishedAt: Date | null; message: string | null }[];
+  // Total real de falhas na janela, ANTES do .slice(0, 50) de falhasRecentes — achado da auditoria
+  // "evolução completa" (2026-12): sem isso, uma fonte com mais de 50 falhas na janela mostrava o
+  // badge "50" sem indicar que o total real era maior (truncamento sem aviso, contra o princípio
+  // "nunca escondido sem avisar" desta sessão). totalFalhasNaJanela > falhasRecentes.length é o
+  // sinal de truncamento pra UI.
+  totalFalhasNaJanela: number;
 };
 
 // Tela própria de histórico de sync (missão "evolução completa do Radar", Pilar I, item #7 da
@@ -762,10 +768,10 @@ export async function getHistoricoSync(diasJanela = 14): Promise<HistoricoSync> 
     }))
     .sort((a, b) => b.totalFalhas - a.totalFalhas);
 
-  const falhasRecentes = logs
-    .filter((l) => l.status === "FAILED")
+  const todasFalhas = logs.filter((l) => l.status === "FAILED");
+  const falhasRecentes = todasFalhas
     .slice(0, 50)
     .map((l) => ({ source: l.source, startedAt: l.startedAt, finishedAt: l.finishedAt, message: l.message }));
 
-  return { diasJanela, porFonte, falhasRecentes };
+  return { diasJanela, porFonte, falhasRecentes, totalFalhasNaJanela: todasFalhas.length };
 }
