@@ -176,10 +176,12 @@ export async function getSellthroughByColecao(
     ...(filters.grupoIn ? { grupo: { in: filters.grupoIn } } : {}),
     ...(orConditionsColl.length ? { AND: orConditionsColl } : {}),
   };
+  // Correção 2026-12-07 (varredura sistemática): marca estrita, sem o OR-com-null que
+  // saleWhereColl acima já recebeu nesta sessão — ficou de fora aqui por engano.
   const giftWhereColl = {
     colecao: { not: null as string | null },
     ...(filters.storeIds !== undefined ? { storeId: { in: filters.storeIds } } : {}),
-    ...(filters.marcas !== undefined ? { marca: { in: filters.marcas } } : {}),
+    ...(filters.marcas !== undefined ? { OR: [{ marca: { in: filters.marcas } }, { marca: null }] } : {}),
     ...(filters.grupoIn ? { grupo: { in: filters.grupoIn } } : {}),
   };
   const stockWhereColl = {
@@ -285,10 +287,11 @@ export async function getSellthroughColecaoDetalhe(
     ...(filters.grupoIn ? { grupo: { in: filters.grupoIn } } : {}),
     ...(orConditionsDet.length ? { AND: orConditionsDet } : {}),
   };
+  // Correção 2026-12-07 (varredura sistemática): mesmo fix de giftWhereColl acima.
   const giftWhereDet = {
     ...colecaoFilter,
     ...(filters.storeIds !== undefined ? { storeId: { in: filters.storeIds } } : {}),
-    ...(filters.marcas !== undefined ? { marca: { in: filters.marcas } } : {}),
+    ...(filters.marcas !== undefined ? { OR: [{ marca: { in: filters.marcas } }, { marca: null }] } : {}),
     ...(filters.grupoIn ? { grupo: { in: filters.grupoIn } } : {}),
   };
 
@@ -377,10 +380,11 @@ export async function getSellthroughColecaoDetalhe(
 
 // Lista de coleções disponíveis para o filtro
 export async function getColecoes(filters: Pick<DashboardFilters, "marcas" | "grupoIn">) {
+  // Correção 2026-12-07 (varredura sistemática): marca estrita, sem OR-com-null.
   const rows = await prisma.productionOrder.findMany({
     where: {
       colecao: { not: null },
-      ...(filters.marcas !== undefined ? { marca: { in: filters.marcas } } : {}),
+      ...(filters.marcas !== undefined ? { OR: [{ marca: { in: filters.marcas } }, { marca: null }] } : {}),
       ...(filters.grupoIn ? { grupo: { in: filters.grupoIn } } : {}),
     },
     select: { colecao: true },

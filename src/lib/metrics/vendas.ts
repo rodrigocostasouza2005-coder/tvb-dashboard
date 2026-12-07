@@ -683,7 +683,9 @@ function giftWhere(filters: DashboardFilters): Prisma.GiftWhereInput {
   return {
     giftDate: { gte: filters.from, lte: filters.to },
     ...(filters.storeIds !== undefined ? { storeId: { in: filters.storeIds } } : {}),
-    ...(filters.marcas !== undefined ? { marca: { in: filters.marcas } } : {}),
+    // Correção 2026-12-07 (varredura sistemática pelo padrão descoberto na auditoria "evolução
+    // completa"): marca estrita, sem o OR-com-null que saleWhere() exige.
+    ...(filters.marcas !== undefined ? { OR: [{ marca: { in: filters.marcas } }, { marca: null }] } : {}),
     ...(filters.grupoIn ? { grupo: { in: filters.grupoIn } } : {}),
   };
 }
@@ -1152,14 +1154,18 @@ export async function getDistinctProdutosPorGrupo(
   filters: Pick<DashboardFilters, "storeIds" | "marcas" | "tabelasPreco">,
   grupo: string
 ): Promise<string[]> {
+  const orConditionsProd: Prisma.SaleWhereInput[] = [];
+  // Correção 2026-12-07 (varredura sistemática): marca estava estrita aqui (sem OR-com-null),
+  // enquanto tabelaPreco (abaixo) já tinha o fix certo — inconsistência dentro da mesma função.
+  if (filters.marcas !== undefined) orConditionsProd.push({ OR: [{ marca: { in: filters.marcas } }, { marca: null }] });
+  if (filters.tabelasPreco !== undefined) {
+    orConditionsProd.push({ OR: [{ tabelaPreco: { in: filters.tabelasPreco } }, { tabelaPreco: null }] });
+  }
   const rows = await prisma.sale.findMany({
     where: {
       grupo,
       ...(filters.storeIds !== undefined ? { storeId: { in: filters.storeIds } } : {}),
-      ...(filters.marcas !== undefined ? { marca: { in: filters.marcas } } : {}),
-      ...(filters.tabelasPreco !== undefined
-        ? { OR: [{ tabelaPreco: { in: filters.tabelasPreco } }, { tabelaPreco: null }] }
-        : {}),
+      ...(orConditionsProd.length ? { AND: orConditionsProd } : {}),
     },
     select: { produto: true },
     distinct: ["produto"],

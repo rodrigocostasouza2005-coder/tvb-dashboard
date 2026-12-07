@@ -274,8 +274,12 @@ async function getProductionByDimension(
   filters: Pick<DashboardFilters, "marcas" | "grupoIn">,
   dimension: Dimension
 ) {
+  // Correção 2026-12-07 (varredura sistemática pelo padrão descoberto na auditoria "evolução
+  // completa"): marca estrita, sem o OR-com-null que saleWhere() exige (null = dado ainda não
+  // inferido, nunca "marca proibida"). Marca=null é 0% hoje em ProductionOrder (sem impacto
+  // confirmado), mas consistente com a regra central.
   const where: Prisma.ProductionOrderWhereInput = {
-    ...(filters.marcas !== undefined ? { marca: { in: filters.marcas } } : {}),
+    ...(filters.marcas !== undefined ? { OR: [{ marca: { in: filters.marcas } }, { marca: null }] } : {}),
     ...(filters.grupoIn ? { grupo: { in: filters.grupoIn } } : {}),
   };
   const by = dimension === "grupo" ? "grupo" : dimension === "produto" ? "produto" : dimension === "tamanho" ? "tamanho" : "colecao";
@@ -1754,7 +1758,13 @@ export async function getStockCoverage(
         storeId: { in: storeIds },
         cod: { in: cods },
         saleDate: { gte: thirtyDaysAgo },
-        ...(filters.tabelasPreco !== undefined ? { tabelaPreco: { in: filters.tabelasPreco } } : {}),
+        // Correção 2026-12-07 (varredura sistemática pelo padrão descoberto na auditoria "evolução
+        // completa"): tabelaPreco estrita, sem o OR-com-null que saleWhere() exige — null é "dado
+        // ainda não inferido", nunca "tabela proibida". Mesmo achado real já validado em
+        // getStockAging/getSellthroughByColecao (boa parte das vendas tem tabelaPreco=null).
+        ...(filters.tabelasPreco !== undefined
+          ? { OR: [{ tabelaPreco: { in: filters.tabelasPreco } }, { tabelaPreco: null }] }
+          : {}),
       },
       _sum: { quantidade: true },
     }),
