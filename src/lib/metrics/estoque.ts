@@ -1241,8 +1241,13 @@ const COBERTURA_PADRAO_MESES = 2;
 const MAPA_COMPRAS_INICIO = "2025-09";
 
 // Grupos fora do planejamento de compra (pedido do Rodrigo em 2026-09-08) — só nessa tela, os
-// outros grupos continuam aparecendo normalmente em Vendas/Estoque/etc.
-const MAPA_COMPRAS_GRUPOS_EXCLUIDOS = ["Ultra Dry", "Chapéu"];
+// outros grupos continuam aparecendo normalmente em Vendas/Estoque/etc. "Bola"/"Parafina"
+// adicionados em 2026-12-05 (achado da auditoria "evolução completa"): mesma característica de
+// "Chapéu" — 0 ProductionOrder (não passam por ordem de produção NENHUMA, ver comentário de
+// MesMapaCompras.recebimento abaixo) mas têm estoque/venda reais — sem a exclusão, o Mapa de
+// Compras projetava "Falta comprar" baseado num motor de produção que estruturalmente nunca vê
+// dado pra esses grupos. "Ultra Dry" é excluído por outro motivo (tem ProductionOrder real).
+const MAPA_COMPRAS_GRUPOS_EXCLUIDOS = ["Ultra Dry", "Chapéu", "Bola", "Parafina"];
 const MAPA_COMPRAS_MESES_FUTUROS = 12;
 
 function gerarListaMeses(inicio: string, fim: string): string[] {

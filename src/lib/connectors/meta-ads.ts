@@ -73,9 +73,11 @@ function agruparPorNome<T extends { name: string }>(itens: T[]): Map<string, T[]
 // adset/campanha pai (um anúncio pode ter status=ACTIVE mas effective_status=CAMPAIGN_PAUSED ou
 // ADSET_PAUSED quando o pai está pausado — nesse caso ele não está rodando de verdade, mesmo com
 // o toggle próprio "ligado"). getStatusPorNomeConjunto/getStatusPorNomeAnuncio abaixo (usadas pela
-// Analytics do Site) ainda decidem por `status` sozinho — não alterado aqui, fora do escopo desta
-// correção (que é só a Central Black Friday) — ver efetivamenteAtivo/getAtivoPorNomeConjunto/
-// getAtivoPorNomeAnuncio pra quem precisa do estado REAL.
+// Analytics do Site) decidiam por `status` sozinho até 2026-12-05 (correção original era só pra
+// Central Black Friday) — achado na auditoria "evolução completa": o selo "Ativo" da Analytics do
+// Site podia mentir pelo mesmo motivo (campanha-pai pausada, toggle próprio ainda "ligado"). Agora
+// as duas reaproveitam efetivamenteAtivo/effective_status também — ver getAtivoPorNomeConjunto/
+// getAtivoPorNomeAnuncio, que já faziam isso certo desde 2026-11-06.
 type MetaAdSet = { id: string; name: string; status: string; effective_status?: string };
 // thumbnail_url cobre a esmagadora maioria dos criativos (confirmado em 2026-10-13: amostra de 40
 // anúncios ativos/pausados da conta real, incluindo vídeo/Reels/carrossel dinâmico, 0 sem
@@ -152,10 +154,12 @@ export async function getStatusPorNomeConjunto(prisma: PrismaClient, nomesConjun
   const adsets = await fetchAdSetsCached(prisma, FOTOS_MAX_AGE_HORAS * 60 * 60 * 1000);
   // Correção 2026-11-05: antes era `new Map(adsets.map(a => [a.name, ...]))` — se dois conjuntos
   // (ids diferentes) tiverem o mesmo nome, o Map sobrescrevia o status do primeiro com o do
-  // segundo. Agora: ativo se QUALQUER um dos conjuntos com esse nome estiver ACTIVE (reflete a
-  // realidade de "tem veiculação rodando com esse nome agora", sem perder nenhum dos dois).
+  // segundo. Agora: ativo se QUALQUER um dos conjuntos com esse nome estiver efetivamente ativo
+  // (reflete a realidade de "tem veiculação rodando com esse nome agora", sem perder nenhum dos
+  // dois). Correção 2026-12-05: usa effective_status (efetivamenteAtivo), não só `status` próprio
+  // — ver comentário de MetaAdSet acima.
   const porNome = agruparPorNome(adsets);
-  return new Map(nomesConjuntos.map((n) => [n, (porNome.get(n) ?? []).some((a) => a.status === "ACTIVE")]));
+  return new Map(nomesConjuntos.map((n) => [n, (porNome.get(n) ?? []).some((a) => efetivamenteAtivo(a.effective_status))]));
 }
 
 export async function getStatusPorNomeAnuncio(prisma: PrismaClient, nomesAnuncios: string[]): Promise<Map<string, boolean>> {
@@ -163,9 +167,10 @@ export async function getStatusPorNomeAnuncio(prisma: PrismaClient, nomesAnuncio
   // Mesma correção 2026-11-05 de getStatusPorNomeConjunto acima — antes pegava só o status do
   // PRIMEIRO anúncio daquele nome (`if (!porNome.has(...))`), podia reportar "pausado" com outro
   // anúncio do mesmo nome ativo de verdade. Agora: ativo se qualquer um dos ids com esse nome
-  // estiver ACTIVE.
+  // estiver efetivamente ativo. Correção 2026-12-05: usa effective_status, mesma razão de
+  // getStatusPorNomeConjunto acima.
   const porNome = agruparPorNome(ads);
-  return new Map(nomesAnuncios.map((n) => [n, (porNome.get(n) ?? []).some((a) => a.status === "ACTIVE")]));
+  return new Map(nomesAnuncios.map((n) => [n, (porNome.get(n) ?? []).some((a) => efetivamenteAtivo(a.effective_status))]));
 }
 
 // Pura — determina se uma entidade do Meta Ads está REALMENTE ativa agora. `effective_status` já
