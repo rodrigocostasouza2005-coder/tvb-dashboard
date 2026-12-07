@@ -129,6 +129,35 @@ describe("getColecaoCurvaVida — numerador (venda diária) respeita filtro de L
     const sql = sqlDeTodosOsFragmentos(queryRaw.mock.calls[0]);
     expect(sql).not.toContain('"storeId" = ANY');
   });
+
+  // Correção 2026-12-07 (achado da auditoria "evolução completa"): tabelasPreco nem estava no
+  // tipo da função — numerador (venda diária) ignorava completamente o filtro de Tabela de Preço
+  // enquanto o denominador (produzido, via getSellthroughByColecao) já respeitava.
+  it('inclui AND ("tabelaPreco" = ANY ... OR "tabelaPreco" IS NULL) quando tabelasPreco é fornecido', async () => {
+    queryRaw.mockResolvedValueOnce([]);
+    const { getColecaoCurvaVida } = await import("../sellthrough");
+    await getColecaoCurvaVida(
+      { storeIds: undefined, marcas: undefined, grupoIn: undefined, tabelasPreco: ["Tabela varejo"] },
+      [{ colecao: "Verão 27", produzido: 100 }]
+    );
+
+    const sql = sqlDeTodosOsFragmentos(queryRaw.mock.calls[0]);
+    expect(sql).toContain('"tabelaPreco" = ANY');
+    expect(sql).toContain('"tabelaPreco" IS NULL');
+  });
+
+  it('marca entra com OR-com-null ("marca" = ANY ... OR "marca" IS NULL), não estrito', async () => {
+    queryRaw.mockResolvedValueOnce([]);
+    const { getColecaoCurvaVida } = await import("../sellthrough");
+    await getColecaoCurvaVida(
+      { storeIds: undefined, marcas: ["TVBSHORTS"], grupoIn: undefined },
+      [{ colecao: "Verão 27", produzido: 100 }]
+    );
+
+    const sql = sqlDeTodosOsFragmentos(queryRaw.mock.calls[0]);
+    expect(sql).toContain('"marca" = ANY');
+    expect(sql).toContain('"marca" IS NULL');
+  });
 });
 
 describe("getSellthroughHierarquico — Sale/Gift/Return respeitam filtro de Loja (denominador por grupo/produto)", () => {
@@ -139,6 +168,37 @@ describe("getSellthroughHierarquico — Sale/Gift/Return respeitam filtro de Loj
     expect(saleGroupBy.mock.calls[0][0].where).toMatchObject({ storeId: { in: ["loja-1"] } });
     const returnCall = returnGroupBy.mock.calls[0][0];
     expect(returnCall.where).toMatchObject({ storeId: { in: ["loja-1"] } });
+  });
+
+  // Correção 2026-12-07 (achado da auditoria "evolução completa"): tipo nem aceitava
+  // tabelasPreco; marca era estrita no where de Sale/Gift.
+  it("tabelasPreco entra no where de Sale (OR-com-null), mas NUNCA no de Gift (sem esse campo no schema)", async () => {
+    const { getSellthroughHierarquico } = await import("../sellthrough");
+    await getSellthroughHierarquico(
+      { storeIds: undefined, marcas: undefined, grupoIn: undefined, tabelasPreco: ["Tabela varejo"] },
+      ["Verão 27"]
+    );
+
+    const condicoes = saleGroupBy.mock.calls[0][0].where.AND as Record<string, unknown>[];
+    const condTabela = condicoes.find((c) => "OR" in c && JSON.stringify(c).includes("tabelaPreco")) as {
+      OR: Record<string, unknown>[];
+    };
+    expect(condTabela.OR).toEqual(expect.arrayContaining([{ tabelaPreco: { in: ["Tabela varejo"] } }, { tabelaPreco: null }]));
+    expect(giftGroupBy.mock.calls[0][0].where).not.toHaveProperty("tabelaPreco");
+    expect(giftGroupBy.mock.calls[0][0].where).not.toHaveProperty("AND");
+  });
+
+  it("marca entra via OR-com-null em Sale E em Gift", async () => {
+    const { getSellthroughHierarquico } = await import("../sellthrough");
+    await getSellthroughHierarquico({ storeIds: undefined, marcas: ["TVBSHORTS"], grupoIn: undefined }, ["Verão 27"]);
+
+    const condicoesSale = saleGroupBy.mock.calls[0][0].where.AND as Record<string, unknown>[];
+    const condMarcaSale = condicoesSale.find((c) => "OR" in c) as { OR: Record<string, unknown>[] };
+    expect(condMarcaSale.OR).toEqual(expect.arrayContaining([{ marca: { in: ["TVBSHORTS"] } }, { marca: null }]));
+
+    expect(giftGroupBy.mock.calls[0][0].where.OR).toEqual(
+      expect.arrayContaining([{ marca: { in: ["TVBSHORTS"] } }, { marca: null }])
+    );
   });
 });
 
@@ -158,5 +218,26 @@ describe("getCurvaVidaGrupoEProduto — numerador por grupo/produto respeita fil
 
     const sql = sqlDeTodosOsFragmentos(queryRaw.mock.calls[0]);
     expect(sql).toContain('"storeId" = ANY');
+  });
+
+  // Correção 2026-12-07 (achado da auditoria "evolução completa", severidade ALTA): numerador por
+  // grupo/produto ignorava Tabela de Preço inteiramente e filtrava marca estrito — validado contra
+  // o dev, inflava a curva de vida sempre que filtrada por Tabela de Preço.
+  it('inclui AND ("tabelaPreco" = ANY ... OR "tabelaPreco" IS NULL) e marca com OR-null', async () => {
+    saleGroupBy.mockResolvedValueOnce([{ colecao: "Verão 27", grupo: "Camisetas", produto: "X", _sum: { quantidade: 1, valorTotalLiquido: 1 } }]);
+    queryRaw.mockResolvedValueOnce([]);
+
+    const { getCurvaVidaGrupoEProduto } = await import("../sellthrough");
+    await getCurvaVidaGrupoEProduto(
+      { storeIds: undefined, marcas: ["TVBSHORTS"], grupoIn: undefined, tabelasPreco: ["Tabela varejo"] },
+      ["Verão 27"],
+      90
+    );
+
+    const sql = sqlDeTodosOsFragmentos(queryRaw.mock.calls[0]);
+    expect(sql).toContain('"tabelaPreco" = ANY');
+    expect(sql).toContain('"tabelaPreco" IS NULL');
+    expect(sql).toContain('"marca" = ANY');
+    expect(sql).toContain('"marca" IS NULL');
   });
 });

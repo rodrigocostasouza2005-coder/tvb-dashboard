@@ -448,7 +448,7 @@ function curvaVidaFromDiasOffset(
 // primeiros `janelaDias` de vida pra uma coleção esgotada há 1 ano não ficar numa régua diferente
 // de uma coleção lançada semana passada.
 export async function getColecaoCurvaVida(
-  filters: Pick<DashboardFilters, "storeIds" | "marcas" | "grupoIn">,
+  filters: Pick<DashboardFilters, "storeIds" | "marcas" | "grupoIn" | "tabelasPreco">,
   colecoesComDenominador: { colecao: string; produzido: number }[],
   janelaDias = 90
 ): Promise<CurvaVidaColecao[]> {
@@ -461,6 +461,11 @@ export async function getColecaoCurvaVida(
   // numerador (venda diária, abaixo) ignorava o filtro de Loja enquanto o denominador já o
   // respeitava, fazendo a curva de vida misturar venda de TODAS as lojas contra um "produzido"
   // de 1 loja só quando o filtro estava ativo.
+  // Correção 2026-12-07 (achado da auditoria "evolução completa"): mesmo problema pra
+  // marca/tabelaPreco — o tipo nem aceitava tabelasPreco, e marca era filtrada estrita (sem o
+  // OR-com-null que saleWhere() exige, null = dado ainda não inferido). Validado contra o dev:
+  // com filtro "Tabela varejo" ativo, o numerador somava TODA venda (inclusive atacado/outras
+  // tabelas) contra um denominador menor, inflando a curva de vida.
   const rows = await prisma.$queryRaw<{ colecao: string; dia: Date; unidades: bigint }[]>`
     SELECT "colecao",
       DATE_TRUNC('day', ("saleDate" AT TIME ZONE 'UTC') AT TIME ZONE 'America/Sao_Paulo') AS dia,
@@ -469,7 +474,8 @@ export async function getColecaoCurvaVida(
     WHERE "status" != 'Cancelada'
       AND "colecao" = ANY(${colecoes})
       ${filters.storeIds !== undefined ? Prisma.sql`AND "storeId" = ANY(${filters.storeIds})` : Prisma.empty}
-      ${filters.marcas !== undefined ? Prisma.sql`AND "marca" = ANY(${filters.marcas})` : Prisma.empty}
+      ${filters.marcas !== undefined ? Prisma.sql`AND ("marca" = ANY(${filters.marcas}) OR "marca" IS NULL)` : Prisma.empty}
+      ${filters.tabelasPreco !== undefined ? Prisma.sql`AND ("tabelaPreco" = ANY(${filters.tabelasPreco}) OR "tabelaPreco" IS NULL)` : Prisma.empty}
       ${filters.grupoIn ? Prisma.sql`AND "grupo" = ANY(${filters.grupoIn})` : Prisma.empty}
     GROUP BY "colecao", dia
     ORDER BY "colecao", dia ASC
@@ -516,7 +522,7 @@ export type SellthroughHierarquico = {
 // exato entre níveis, porque cada nível usa sua própria base e seu próprio D0 (decisão do Rodrigo
 // em 2026-09-23: cada nível deve ter a curva de vida própria dele, não uma fatia da coleção).
 export async function getSellthroughHierarquico(
-  filters: Pick<DashboardFilters, "storeIds" | "marcas" | "grupoIn">,
+  filters: Pick<DashboardFilters, "storeIds" | "marcas" | "grupoIn" | "tabelasPreco">,
   colecoes: string[]
 ): Promise<SellthroughHierarquico[]> {
   if (colecoes.length === 0) return [];
@@ -528,10 +534,25 @@ export async function getSellthroughHierarquico(
   // só. getCurvaVidaGrupoEProduto usa o "produzido" calculado aqui como denominador da curva de
   // vida por Grupo/Produto — sem esse fix, a curva de vida continuaria quebrada mesmo depois do
   // fix em getColecaoCurvaVida (que só corrige o numerador do nível Coleção).
-  const saleWhereH = {
+  // Correção 2026-12-07 (achado da auditoria "evolução completa"): tipo nem aceitava
+  // tabelasPreco, e marca era filtrada estrita — mesmo padrão corrigido em getColecaoCurvaVida
+  // acima. Gift não tem tabelaPreco no schema (mesmo motivo de getSellthroughByColecao), por isso
+  // saleWhereH/giftWhereH viraram 2 objetos separados.
+  const orConditionsH: Prisma.SaleWhereInput[] = [];
+  if (filters.marcas !== undefined) orConditionsH.push({ OR: [{ marca: { in: filters.marcas } }, { marca: null }] });
+  if (filters.tabelasPreco !== undefined) {
+    orConditionsH.push({ OR: [{ tabelaPreco: { in: filters.tabelasPreco } }, { tabelaPreco: null }] });
+  }
+  const saleWhereH: Prisma.SaleWhereInput = {
     colecao: { in: colecoes },
     ...(filters.storeIds !== undefined ? { storeId: { in: filters.storeIds } } : {}),
-    ...(filters.marcas !== undefined ? { marca: { in: filters.marcas } } : {}),
+    ...(filters.grupoIn ? { grupo: { in: filters.grupoIn } } : {}),
+    ...(orConditionsH.length ? { AND: orConditionsH } : {}),
+  };
+  const giftWhereH: Prisma.GiftWhereInput = {
+    colecao: { in: colecoes },
+    ...(filters.storeIds !== undefined ? { storeId: { in: filters.storeIds } } : {}),
+    ...(filters.marcas !== undefined ? { OR: [{ marca: { in: filters.marcas } }, { marca: null }] } : {}),
     ...(filters.grupoIn ? { grupo: { in: filters.grupoIn } } : {}),
   };
   const stockWhereH = {
@@ -547,7 +568,7 @@ export async function getSellthroughHierarquico(
       where: { ...saleWhereH, status: { not: "Cancelada" } },
       _sum: { quantidade: true, valorTotalLiquido: true },
     }),
-    prisma.gift.groupBy({ by: ["colecao", "grupo", "produto"], where: saleWhereH, _sum: { quantidade: true } }),
+    prisma.gift.groupBy({ by: ["colecao", "grupo", "produto"], where: giftWhereH, _sum: { quantidade: true } }),
     prisma.stockSnapshot.groupBy({
       by: ["colecao", "grupo", "produto"],
       where: stockWhereH,
@@ -659,7 +680,7 @@ function agruparDiasPorChave(
 // pra coleções fora do "Comparar"). Cada nó (grupo/produto) tem seu PRÓPRIO D0 (1ª venda dele) e
 // sua PRÓPRIA base (produzido dele) — ver comentário de getSellthroughHierarquico.
 export async function getCurvaVidaGrupoEProduto(
-  filters: Pick<DashboardFilters, "storeIds" | "marcas" | "grupoIn">,
+  filters: Pick<DashboardFilters, "storeIds" | "marcas" | "grupoIn" | "tabelasPreco">,
   colecoes: string[],
   janelaDias: number
 ): Promise<{ grupos: Map<string, CurvaVidaNode[]>; produtos: Map<string, CurvaVidaNode[]> }> {
@@ -683,6 +704,8 @@ export async function getCurvaVidaGrupoEProduto(
   // parâmetro: bug real achado em auditoria (2026-11-25), numerador (venda diária por
   // grupo/produto) ignorava Loja enquanto o denominador (produzidoPorGrupo, vindo de
   // getSellthroughHierarquico já corrigido acima) passou a respeitar.
+  // Correção 2026-12-07 (achado da auditoria "evolução completa"): mesmo padrão pra
+  // marca/tabelaPreco — ver comentário completo em getColecaoCurvaVida acima.
   const rows = await prisma.$queryRaw<{ colecao: string; grupo: string; produto: string; dia: Date; unidades: bigint }[]>`
     SELECT "colecao", "grupo", "produto",
       DATE_TRUNC('day', ("saleDate" AT TIME ZONE 'UTC') AT TIME ZONE 'America/Sao_Paulo') AS dia,
@@ -691,7 +714,8 @@ export async function getCurvaVidaGrupoEProduto(
     WHERE "status" != 'Cancelada'
       AND "colecao" = ANY(${colecoes})
       ${filters.storeIds !== undefined ? Prisma.sql`AND "storeId" = ANY(${filters.storeIds})` : Prisma.empty}
-      ${filters.marcas !== undefined ? Prisma.sql`AND "marca" = ANY(${filters.marcas})` : Prisma.empty}
+      ${filters.marcas !== undefined ? Prisma.sql`AND ("marca" = ANY(${filters.marcas}) OR "marca" IS NULL)` : Prisma.empty}
+      ${filters.tabelasPreco !== undefined ? Prisma.sql`AND ("tabelaPreco" = ANY(${filters.tabelasPreco}) OR "tabelaPreco" IS NULL)` : Prisma.empty}
       ${filters.grupoIn ? Prisma.sql`AND "grupo" = ANY(${filters.grupoIn})` : Prisma.empty}
     GROUP BY "colecao", "grupo", "produto", dia
   `;
