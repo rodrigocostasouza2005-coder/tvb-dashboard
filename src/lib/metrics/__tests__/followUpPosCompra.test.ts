@@ -13,12 +13,16 @@ const saleFindMany = vi.fn();
 const queryRaw = vi.fn();
 const clienteCadastroFindMany = vi.fn();
 const contatoMarcadoFindMany = vi.fn();
+const storeFindMany = vi.fn();
+const returnFindMany = vi.fn();
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     sale: { findMany: (...a: unknown[]) => saleFindMany(...a) },
     clienteCadastro: { findMany: (...a: unknown[]) => clienteCadastroFindMany(...a) },
     contatoMarcado: { findMany: (...a: unknown[]) => contatoMarcadoFindMany(...a) },
+    store: { findMany: (...a: unknown[]) => storeFindMany(...a) },
+    return: { findMany: (...a: unknown[]) => returnFindMany(...a) },
     $queryRaw: (...a: unknown[]) => queryRaw(...a),
   },
 }));
@@ -43,6 +47,7 @@ const SALE_ROW = {
   storeId: "store-leblon",
   dapicVendaId: 777,
   codigo: "COD-1",
+  quantidade: 2,
   store: { name: "Leblon", code: "LEBLON", displayGroup: "Leblon" },
 };
 
@@ -52,6 +57,10 @@ describe("getFollowUpPosCompra — chave de ContatoMarcado qualificada por loja"
     queryRaw.mockReset().mockResolvedValue([]); // getB2BClienteNomes (CNPJ join)
     clienteCadastroFindMany.mockReset().mockResolvedValue([{ nome: "Maria Silva", telefone: "11999999999", celular: null }]);
     contatoMarcadoFindMany.mockReset();
+    // getSiteAtacadoStoreIds (chamada por getUnidadesDevolvidasPorPedido) e a consulta de Return —
+    // sem returns por padrão, pra não mudar o comportamento dos testes que não são sobre devolução.
+    storeFindMany.mockReset().mockResolvedValue([]);
+    returnFindMany.mockReset().mockResolvedValue([]);
     // getB2BClienteNomes (core.ts) cacheia em variável de módulo — sem isso, o cache do 1º teste
     // vaza pro 2º (não chama sale.findMany de novo), bagunçando a fila de mockResolvedValueOnce.
     vi.resetModules();
@@ -110,5 +119,75 @@ describe("getFollowUpPosCompra — chave de ContatoMarcado qualificada por loja"
 
     expect(result).toHaveLength(1);
     expect(result[0].cliente).toBe("Maria Silva");
+  });
+});
+
+// Bug achado na auditoria de 2026-12-08: getFollowUpPosCompra nunca consultava Return — um
+// cliente que comprou e devolveu o pedido 100% ainda recebia a sugestão de follow-up pra um
+// produto que ele não tem mais. Mesmo bug já corrigido em clientes.ts em 2026-11-26 (commit
+// c49bfe84), agora reusando getUnidadesDevolvidasPorPedido (exportada de lá).
+describe("getFollowUpPosCompra — exclui pedido 100% devolvido", () => {
+  beforeEach(() => {
+    saleFindMany.mockReset();
+    queryRaw.mockReset().mockResolvedValue([]);
+    clienteCadastroFindMany.mockReset().mockResolvedValue([{ nome: "Maria Silva", telefone: "11999999999", celular: null }]);
+    contatoMarcadoFindMany.mockReset().mockResolvedValue([]);
+    storeFindMany.mockReset().mockResolvedValue([]); // nenhuma loja CD/ATACADO nesse cenário
+    returnFindMany.mockReset();
+    vi.resetModules();
+  });
+
+  it("pedido 100% devolvido (unidades devolvidas == unidades vendidas) não gera follow-up", async () => {
+    saleFindMany
+      .mockResolvedValueOnce([]) // getB2BClienteNomes
+      .mockResolvedValueOnce([SALE_ROW]); // quantidade: 2
+    returnFindMany.mockResolvedValueOnce([
+      { storeId: "store-leblon", dapicVendaId: 777, quantidade: 2 },
+    ]);
+
+    const { getFollowUpPosCompra } = await import("../contato-vendedor");
+    const result = await getFollowUpPosCompra(baseFilters);
+
+    expect(result).toHaveLength(0);
+  });
+
+  it("devolução PARCIAL (devolve menos que o total) continua gerando follow-up normalmente", async () => {
+    saleFindMany
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([SALE_ROW]); // quantidade: 2
+    returnFindMany.mockResolvedValueOnce([
+      { storeId: "store-leblon", dapicVendaId: 777, quantidade: 1 }, // devolveu só 1 de 2
+    ]);
+
+    const { getFollowUpPosCompra } = await import("../contato-vendedor");
+    const result = await getFollowUpPosCompra(baseFilters);
+
+    expect(result).toHaveLength(1);
+    expect(result[0].cliente).toBe("Maria Silva");
+  });
+
+  it("cliente com 2 pedidos na janela, só 1 devolvido 100%: o outro pedido continua gerando follow-up", async () => {
+    const segundoPedido = {
+      ...SALE_ROW,
+      produto: "Classic Vermelho",
+      dapicVendaId: 888,
+      quantidade: 3,
+      saleDate: new Date("2026-10-21T12:00:00Z"), // mais recente — vira a venda "exibida"
+    };
+    saleFindMany
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([SALE_ROW, segundoPedido]);
+    // Só o pedido 777 foi 100% devolvido; o 888 não teve devolução nenhuma.
+    returnFindMany.mockResolvedValueOnce([
+      { storeId: "store-leblon", dapicVendaId: 777, quantidade: 2 },
+    ]);
+
+    const { getFollowUpPosCompra } = await import("../contato-vendedor");
+    const result = await getFollowUpPosCompra(baseFilters);
+
+    expect(result).toHaveLength(1);
+    expect(result[0].cliente).toBe("Maria Silva");
+    expect(result[0].produtos).toEqual(["Classic Vermelho"]);
+    expect(result[0].dapicVendaId).toBe(888);
   });
 });

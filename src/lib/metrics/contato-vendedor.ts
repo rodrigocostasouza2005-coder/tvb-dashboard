@@ -119,6 +119,7 @@ import {
   getAniversariantesDoMes,
   getClienteRetencaoPorMes,
   getClienteRetencaoVarejo,
+  getUnidadesDevolvidasPorPedido,
   ClientesCrmOverview,
   ClienteSegmento,
   ClienteSegmentado,
@@ -605,16 +606,41 @@ export async function getFollowUpPosCompra(filters: DashboardFilters, vendedor?:
       storeId: true,
       dapicVendaId: true,
       codigo: true,
+      quantidade: true,
       store: { select: { name: true, code: true, displayGroup: true } },
     },
   });
   if (rows.length === 0) return [];
 
+  // Pedido 100% devolvido não deve gerar follow-up pra um produto que o cliente não tem mais —
+  // achado da auditoria de hoje (2026-12-08): getFollowUpPosCompra nunca consultava Return,
+  // diferente das 3 funções já corrigidas em clientes.ts em 2026-11-26 (commit c49bfe84). Mesmo
+  // padrão: agrega unidades brutas por PEDIDO (storeId::dapicVendaId, não por cliente — um
+  // cliente pode ter 2 pedidos na janela e só 1 devolvido), reusa getUnidadesDevolvidasPorPedido
+  // (exportada de clientes.ts pra não duplicar a lógica, inclusive a exclusão de CD/Atacado por
+  // falta de chave Sale<->Return confiável) e descarta aqui, ANTES do agrupamento por cliente
+  // abaixo, só as linhas cujo pedido ficou com unidades líquidas <= 0. Devolução parcial continua
+  // gerando follow-up normalmente (sem regressão).
+  const unidadesBrutasPorPedido = new Map<string, number>();
+  for (const r of rows) {
+    const pedidoKey = `${r.storeId}::${r.dapicVendaId}`;
+    unidadesBrutasPorPedido.set(pedidoKey, (unidadesBrutasPorPedido.get(pedidoKey) ?? 0) + r.quantidade);
+  }
+  const storeIdsPedidos = [...new Set(rows.map((r) => r.storeId))];
+  const dapicVendaIdsPedidos = [...new Set(rows.map((r) => r.dapicVendaId))];
+  const devolvidoUnidadesPorPedido = await getUnidadesDevolvidasPorPedido(storeIdsPedidos, dapicVendaIdsPedidos);
+  const rowsValidos = rows.filter((r) => {
+    const pedidoKey = `${r.storeId}::${r.dapicVendaId}`;
+    const liquido = (unidadesBrutasPorPedido.get(pedidoKey) ?? 0) - (devolvidoUnidadesPorPedido.get(pedidoKey) ?? 0);
+    return liquido > 0;
+  });
+  if (rowsValidos.length === 0) return [];
+
   const porCliente = new Map<
     string,
     { nome: string; produtos: Set<string>; data: Date; loja: string; storeId: string; dapicVendaId: number; codigo: string | null }
   >();
-  for (const r of rows) {
+  for (const r of rowsValidos) {
     const nome = r.clienteNome as string;
     const norm = nome.trim().toUpperCase();
     // Até 2026-11-17 somava CD+Atacado numa "loja" só via displayGroup — revertido a pedido do

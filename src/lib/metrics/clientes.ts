@@ -286,7 +286,10 @@ async function getValorDevolvidoPorCliente(filters: Pick<DashboardFilters, "stor
 // CD/Atacado (sem chave Sale<->Return confiável nessas 2 lojas) usado em
 // getValorDevolvidoPorCliente acima: pra esse recorte, líquido = bruto (nunca exclui um pedido
 // por sorte de dapicVendaId bater entre /faturas e /vendaspdv).
-async function getUnidadesDevolvidasPorPedido(storeIds: string[], dapicVendaIds: number[]): Promise<Map<string, number>> {
+// Exportado em 2026-12-08 (auditoria de hoje): mesmo bug (pedido 100% devolvido ainda contando
+// como "comprado") achado também em getFollowUpPosCompra (contato-vendedor.ts), que nunca
+// consultava Return. Em vez de duplicar a lógica, contato-vendedor.ts importa esta função.
+export async function getUnidadesDevolvidasPorPedido(storeIds: string[], dapicVendaIds: number[]): Promise<Map<string, number>> {
   const result = new Map<string, number>();
   if (storeIds.length === 0 || dapicVendaIds.length === 0) return result;
   const storeIdsSemCorrelacaoConfiavel = new Set(await getSiteAtacadoStoreIds());
