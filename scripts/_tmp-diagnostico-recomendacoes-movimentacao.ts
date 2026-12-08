@@ -199,12 +199,24 @@ async function main() {
   await dumpMovimentacoes("ultra light");
   await dumpReposicao("ultra light");
 
-  // --- ClassificacaoProduto pros 3 produtos ---
+  // --- Caso 4 (2026-12-08, pós-fix de diasComDado/amortecimento): Veludo Caramelo, tamanho 46 ---
   linha("#");
-  console.log("ClassificacaoProduto (Best Seller/Drop cadastrado) pros 3 produtos");
+  console.log("CASO 4 — Veludo Caramelo, tamanho 46 (Leblon pedindo 4, 1un na loja, 5un no CD)");
+  linha("#");
+  const veludoCaramelo = await buscarCodsPorNome(["veludo", "caramelo"]);
+  console.log(`Cods encontrados (produto contém "veludo" E "caramelo"): ${veludoCaramelo.length}`);
+  for (const c of veludoCaramelo) console.log(`  cod=${c.cod} produto="${c.produto}" cor=${c.cor} tamanho=${c.tamanho} grupo=${c.grupo} colecao=${c.colecao}`);
+  const veludoCaramelo46 = veludoCaramelo.filter((c) => c.tamanho === "46");
+  for (const c of veludoCaramelo46) await dumpDadoBrutoPorCod(c.cod, c.produto);
+  await dumpMovimentacoes("veludo caramelo");
+  await dumpReposicao("veludo caramelo");
+
+  // --- ClassificacaoProduto pros 4 produtos ---
+  linha("#");
+  console.log("ClassificacaoProduto (Best Seller/Drop cadastrado) pros 4 produtos");
   linha("#");
   const produtosUnicos = [
-    ...new Set([...classicGrafite, ...legendMar, ...ultraLight].map((c) => `${c.produto}::${c.cor ?? ""}`)),
+    ...new Set([...classicGrafite, ...legendMar, ...ultraLight, ...veludoCaramelo].map((c) => `${c.produto}::${c.cor ?? ""}`)),
   ];
   for (const chave of produtosUnicos) {
     const [produto, cor] = chave.split("::");
