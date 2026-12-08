@@ -54,7 +54,9 @@ async function acharCandidatoEstavel() {
       orderBy: { data: "asc" },
       select: { data: true, quantidadeDisponivel: true },
     });
-    if (diario.length < 40) continue; // quer histórico diário bem coberto
+    // StockSnapshotDiario só existe desde 2026-11-23 (~16 dias até hoje) — exigir 40 registros
+    // pra 1 loja+cod era impossível (bug da 1ª tentativa). 10 já é cobertura boa o suficiente.
+    if (diario.length < 10) continue;
     const teveZero = diario.some((d) => d.quantidadeDisponivel === 0);
     if (teveZero) continue; // sem ruptura no meio — caso estável de verdade, não o padrão (b)/(d)
 
