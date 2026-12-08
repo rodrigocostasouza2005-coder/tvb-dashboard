@@ -403,6 +403,12 @@ describe("getProdutoPlanejamentoDetalhe — Fase 2: correção da cobertura/diag
       ],
       posicoes: {}, colunas: [], gradePorProdutoPosicao: {},
     });
+    // Produto com histórico ANTIGO (>90 dias) — preserva o cenário original do teste (agregação
+    // por loja, não a correção de diluição de 2026-12-08, que é testada em describe próprio
+    // abaixo). Sem isso, o default de beforeEach (_min.saleDate: null = "nunca vendeu") faria
+    // confiavelVelocidade=false e o diagnóstico cair pra "sem_dado", quebrando o que este teste
+    // realmente quer verificar (agregação).
+    saleAggregate.mockResolvedValueOnce({ _min: { saleDate: new Date(Date.now() - 200 * 86_400_000) } });
 
     const { getProdutoPlanejamentoDetalhe } = await import("../planejamento-estoque");
     const detalhe = await getProdutoPlanejamentoDetalhe("Camisa Polo");
@@ -412,6 +418,137 @@ describe("getProdutoPlanejamentoDetalhe — Fase 2: correção da cobertura/diag
     expect(loja.vendasDias30).toBe(3); // 0 + 3, agregado
     expect(loja.vendasDias90).toBe(9); // 0 + 9, agregado
     expect(loja.diagnostico).toBe("cobertura_excessiva"); // reflete o AGREGADO, não o 1º cod (que seria "sem_dado")
+  });
+});
+
+// Correção 2026-12-08 (pedido real do Rodrigo): "Reposição por Vendas" (getReplenishmentPorVendas,
+// estoque.ts) tinha o mesmo bug — venda real dividida pelos 90/56 dias CHEIOS mesmo quando o
+// produto só tem alguns dias de histórico, diluindo a velocidade. Aqui trava a correção espelhada
+// em getProdutosPlanejamento/getProdutoPlanejamentoDetalhe (planejamento-estoque.ts).
+describe("getProdutosPlanejamento — velocidadeDiaria não dilui produto com histórico parcial (<90 dias, mas confiável)", () => {
+  it("produto com 20 dias de histórico vendendo 60un/90d-janela: velocidade usa os 20 dias reais, não 90 fixos", async () => {
+    getComparacaoCompleta.mockResolvedValue({
+      variantes: [
+        baseVariante({
+          porLoja: [
+            { storeId: "loja-a", storeCode: "A", storeName: "Loja A", tipoPosicao: "loja", estoqueAtual: 100, vendasDias30: 60, vendasDias60: 60, vendasDias90: 60, velocidadeDiaria: 0, coberturaDias: null, estoqueMinimo: null, diagnostico: "sem_dado" },
+          ],
+        }),
+      ],
+      posicoes: {}, colunas: [], gradePorProdutoPosicao: {},
+    });
+    saleGroupBy
+      .mockReset()
+      .mockResolvedValueOnce([{ produto: "Camisa Polo", _sum: { quantidade: 60 } }]) // v30
+      .mockResolvedValueOnce([{ produto: "Camisa Polo", _sum: { quantidade: 60 } }]) // v60
+      .mockResolvedValueOnce([{ produto: "Camisa Polo", _sum: { quantidade: 60 } }]) // v90
+      .mockResolvedValueOnce([{ produto: "Camisa Polo", _min: { saleDate: new Date(Date.now() - 20 * 86_400_000) } }]); // histórico
+    productionOrderGroupBy.mockResolvedValue([]);
+
+    const { getProdutosPlanejamento } = await import("../planejamento-estoque");
+    const [r] = await getProdutosPlanejamento();
+
+    expect(r.diasHistoricoDisponivel).toBe(20);
+    expect(r.confiavel).toBe(true);
+    // 60un / 20 dias reais = 3/dia — NUNCA 60/90 ≈ 0,67/dia (bug antigo, diluído).
+    expect(r.velocidadeDiaria).toBeCloseTo(3, 1);
+  });
+
+  it("produto com histórico ANTIGO (>90 dias): velocidade continua idêntica a antes (divide por 90, sem mudança de comportamento)", async () => {
+    getComparacaoCompleta.mockResolvedValue({
+      variantes: [
+        baseVariante({
+          porLoja: [
+            { storeId: "loja-a", storeCode: "A", storeName: "Loja A", tipoPosicao: "loja", estoqueAtual: 100, vendasDias30: 30, vendasDias60: 60, vendasDias90: 90, velocidadeDiaria: 0, coberturaDias: null, estoqueMinimo: null, diagnostico: "sem_dado" },
+          ],
+        }),
+      ],
+      posicoes: {}, colunas: [], gradePorProdutoPosicao: {},
+    });
+    saleGroupBy
+      .mockReset()
+      .mockResolvedValueOnce([{ produto: "Camisa Polo", _sum: { quantidade: 30 } }])
+      .mockResolvedValueOnce([{ produto: "Camisa Polo", _sum: { quantidade: 60 } }])
+      .mockResolvedValueOnce([{ produto: "Camisa Polo", _sum: { quantidade: 90 } }])
+      .mockResolvedValueOnce([{ produto: "Camisa Polo", _min: { saleDate: new Date(Date.now() - 365 * 86_400_000) } }]);
+    productionOrderGroupBy.mockResolvedValue([]);
+
+    const { getProdutosPlanejamento } = await import("../planejamento-estoque");
+    const [r] = await getProdutosPlanejamento();
+
+    expect(r.diasHistoricoDisponivel).toBeGreaterThan(90);
+    // 90un / 90 dias (travado no teto) = 1/dia — mesmo valor que a fórmula antiga (90/90) dava.
+    expect(r.velocidadeDiaria).toBeCloseTo(1, 1);
+  });
+
+  it("produto com só 5 dias de histórico (abaixo do mínimo confiável de 14): velocidadeDiaria fica 0, não extrapola de amostra mínima", async () => {
+    getComparacaoCompleta.mockResolvedValue({
+      variantes: [
+        baseVariante({
+          porLoja: [
+            { storeId: "loja-a", storeCode: "A", storeName: "Loja A", tipoPosicao: "loja", estoqueAtual: 20, vendasDias30: 10, vendasDias60: 10, vendasDias90: 10, velocidadeDiaria: 0, coberturaDias: null, estoqueMinimo: null, diagnostico: "sem_dado" },
+          ],
+        }),
+      ],
+      posicoes: {}, colunas: [], gradePorProdutoPosicao: {},
+    });
+    saleGroupBy
+      .mockReset()
+      .mockResolvedValueOnce([{ produto: "Camisa Polo", _sum: { quantidade: 10 } }])
+      .mockResolvedValueOnce([{ produto: "Camisa Polo", _sum: { quantidade: 10 } }])
+      .mockResolvedValueOnce([{ produto: "Camisa Polo", _sum: { quantidade: 10 } }])
+      .mockResolvedValueOnce([{ produto: "Camisa Polo", _min: { saleDate: new Date(Date.now() - 5 * 86_400_000) } }]);
+    productionOrderGroupBy.mockResolvedValue([]);
+
+    const { getProdutosPlanejamento } = await import("../planejamento-estoque");
+    const [r] = await getProdutosPlanejamento();
+
+    expect(r.confiavel).toBe(false);
+    expect(r.velocidadeDiaria).toBe(0);
+  });
+});
+
+describe("getProdutoPlanejamentoDetalhe — velocidadeDiaria por loja não dilui histórico parcial", () => {
+  it("produto com 20 dias de histórico: velocidade da loja usa os 20 dias reais, não 90 fixos", async () => {
+    getComparacaoCompleta.mockResolvedValue({
+      variantes: [
+        baseVariante({
+          porLoja: [
+            { storeId: "loja-a", storeCode: "A", storeName: "Loja A", tipoPosicao: "loja", estoqueAtual: 100, vendasDias30: 60, vendasDias60: 60, vendasDias90: 60, velocidadeDiaria: 0, coberturaDias: null, estoqueMinimo: null, diagnostico: "sem_dado" },
+          ],
+        }),
+      ],
+      posicoes: {}, colunas: [], gradePorProdutoPosicao: {},
+    });
+    saleAggregate.mockResolvedValueOnce({ _min: { saleDate: new Date(Date.now() - 20 * 86_400_000) } });
+
+    const { getProdutoPlanejamentoDetalhe } = await import("../planejamento-estoque");
+    const detalhe = await getProdutoPlanejamentoDetalhe("Camisa Polo");
+
+    const loja = detalhe!.porLoja.find((l) => l.posicaoId === "loja-a")!;
+    // 60un / 20 dias reais -> cobertura = 100/(60/20) ≈ 33,3 dias, não 100/(60/90) ≈ 150 dias
+    // (que mascararia uma cobertura real muito mais curta).
+    expect(loja.coberturaDias).toBeCloseTo(100 / (60 / 20), 0);
+  });
+
+  it("produto com só 5 dias de histórico (abaixo do mínimo confiável): coberturaDias fica null, não extrapola", async () => {
+    getComparacaoCompleta.mockResolvedValue({
+      variantes: [
+        baseVariante({
+          porLoja: [
+            { storeId: "loja-a", storeCode: "A", storeName: "Loja A", tipoPosicao: "loja", estoqueAtual: 20, vendasDias30: 10, vendasDias60: 10, vendasDias90: 10, velocidadeDiaria: 0, coberturaDias: null, estoqueMinimo: null, diagnostico: "sem_dado" },
+          ],
+        }),
+      ],
+      posicoes: {}, colunas: [], gradePorProdutoPosicao: {},
+    });
+    saleAggregate.mockResolvedValueOnce({ _min: { saleDate: new Date(Date.now() - 5 * 86_400_000) } });
+
+    const { getProdutoPlanejamentoDetalhe } = await import("../planejamento-estoque");
+    const detalhe = await getProdutoPlanejamentoDetalhe("Camisa Polo");
+
+    const loja = detalhe!.porLoja.find((l) => l.posicaoId === "loja-a")!;
+    expect(loja.coberturaDias).toBeNull();
   });
 });
 

@@ -161,7 +161,21 @@ export function ProdutosTable({
                 <td className="px-4 py-2 tabular-nums text-right text-[var(--text-secondary)]">{formatNumber(r.vendasDias90)}</td>
                 <td className={`px-4 py-2 font-medium ${TENDENCIA_COR[r.tendencia]}`}>{TENDENCIA_LABEL[r.tendencia]}</td>
                 <td className="px-4 py-2 tabular-nums text-right text-[var(--text-secondary)]">
-                  {r.confiavel ? r.velocidadeDiaria.toFixed(2) : "—"}
+                  {r.confiavel ? (
+                    <span className="inline-flex items-center justify-end gap-1">
+                      {r.velocidadeDiaria.toFixed(2)}
+                      {r.diasHistoricoDisponivel < 90 && (
+                        <span
+                          className="text-[var(--text-muted)]"
+                          title={`Produto com só ${r.diasHistoricoDisponivel} dia(s) de histórico de venda — velocidade calculada sobre esse período real, não sobre 90 dias cheios.`}
+                        >
+                          ⚠
+                        </span>
+                      )}
+                    </span>
+                  ) : (
+                    "—"
+                  )}
                 </td>
                 <td className="px-4 py-2 tabular-nums text-right text-[var(--text-secondary)]">
                   {r.coberturaDias != null ? `${r.coberturaDias.toFixed(0)}d` : "Dados insuficientes"}
