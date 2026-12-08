@@ -33,8 +33,12 @@ async function acharCandidatoEstavel() {
   console.log(`[busca a v2] ${candidatosOrdenados.length} par(es) loja+cod candidato(s) após filtro de volume/contagem.`);
 
   const conhecidos = ["grafite", "legend mar", "ultra light", "midnight", "veludo caramelo"];
+  // Exclui os cods já usados nos outros 4 casos desta mesma auditoria (1ª rodada), pra não repetir
+  // o mesmo SKU em dois padrões diferentes do relatório: (b)=903, (c)=4233, (d)=3496, (e)=975.
+  const codsJaUsados = new Set(["903", "4233", "3496", "975"]);
 
   for (const v of candidatosOrdenados) {
+    if (codsJaUsados.has(v.cod)) continue;
     const primeira = await prisma.sale.aggregate({
       where: { status: { not: "Cancelada" }, storeId: v.storeId, cod: v.cod },
       _min: { saleDate: true },
