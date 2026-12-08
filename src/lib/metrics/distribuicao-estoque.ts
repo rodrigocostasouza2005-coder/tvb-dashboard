@@ -1474,6 +1474,19 @@ async function montarComparacaoSemCache(filters: ComparacaoFiltro): Promise<Comp
   const variantes: ComparacaoVariante[] = [];
   for (const cod of cods) {
     const meta = metaPorCod.get(cod)!;
+    // Correção 2026-12-08 (pedido real do Rodrigo, mesmo achado já corrigido em
+    // getReplenishmentPorVendas/estoque.ts e getProdutosPlanejamento/planejamento-estoque.ts):
+    // velocidadeDiaria dividia SEMPRE pelos 30 ou 90 dias cheios, mesmo quando o cod tem menos
+    // histórico real — diluindo a velocidade de coleção/produto novo e mascarando ruptura real
+    // (coberturaDias ficava artificialmente alto). Reaproveita primeiraVendaPorCod (já buscada
+    // acima pra calcularRecemLancado, SEM filtro de data/loja — "já vendeu alguma vez em QUALQUER
+    // posição") como teto conservador: se o cod inteiro só vendeu por 1ª vez há N dias, nenhuma
+    // posição individual pode ter mais que N dias de histórico real tampouco. Não é uma 3ª query
+    // nova — zero custo adicional.
+    const primeiraVendaCod = primeiraVendaPorCod.get(cod) ?? null;
+    const diasComDadoCod = primeiraVendaCod ? Math.floor((agora.getTime() - primeiraVendaCod.getTime()) / 86_400_000) : 0;
+    const diasComDado30 = Math.min(diasComDadoCod, JANELA_DIAS.d30);
+    const diasComDado90 = Math.min(diasComDadoCod, JANELA_DIAS.d90);
     const porLoja: VariantePorLoja[] = todasPosicoes.map((p) => {
       const k = key(p.posicaoId, cod);
       const estoqueAtual = estoquePorPosicao.get(k) ?? 0;
@@ -1486,7 +1499,10 @@ async function montarComparacaoSemCache(filters: ComparacaoFiltro): Promise<Comp
       const vendasDias30 = vendasEfetivasCdSite(v30.get(k) ?? 0, demandaLojas(v30));
       const vendasDias60 = vendasEfetivasCdSite(v60.get(k) ?? 0, demandaLojas(v60));
       const vendasDias90 = vendasEfetivasCdSite(v90.get(k) ?? 0, demandaLojas(v90));
-      const velocidadeDiaria = vendasDias30 > 0 ? vendasDias30 / 30 : vendasDias90 / 90;
+      const velocidadeDiaria =
+        vendasDias30 > 0
+          ? (diasComDado30 > 0 ? vendasDias30 / diasComDado30 : 0)
+          : (diasComDado90 > 0 ? vendasDias90 / diasComDado90 : 0);
       const coberturaDias = velocidadeDiaria > 0 ? Math.round((estoqueAtual / velocidadeDiaria) * 10) / 10 : null;
       // Mínimo vigente: StockMinimumRule (regra manual do Rodrigo, mais específica ganha —
       // matchMinimumRule) com fallback no mínimo que vem do DAPIC. Pro CD/Site, a regra pode estar

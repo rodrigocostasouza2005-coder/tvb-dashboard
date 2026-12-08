@@ -1,0 +1,145 @@
+import { describe, it, expect, vi, beforeEach } from "vitest";
+
+// Achado 2026-12-08 (pedido real do Rodrigo): mesma diluição já corrigida em
+// getReplenishmentPorVendas (estoque.ts) e getProdutosPlanejamento (planejamento-estoque.ts),
+// achada na CAMADA DE DADOS deste arquivo (montarComparacaoSemCache, por trás de
+// getComparacaoCompleta) — velocidadeDiaria dividia SEMPRE pelos 30/90 dias cheios, mesmo quando
+// o cod tem bem menos histórico real (coleção/produto novo), diluindo a velocidade e mascarando
+// ruptura/cobertura_critica real (coberturaDias ficava artificialmente alto, inflado pela
+// diluição). Este teste exercita a função de dados real (não só a pura diagnosticarVariante) pra
+// provar a correção ponta a ponta — mesmo padrão de distribuicaoEstoqueIdentidadeBestSeller.test.ts.
+
+const storeFindMany = vi.fn();
+const saleGroupBy = vi.fn();
+const saleFindMany = vi.fn();
+const returnGroupBy = vi.fn();
+const stockSnapshotFindMany = vi.fn();
+const stockMinimumRuleFindMany = vi.fn();
+const classificacaoProdutoFindMany = vi.fn();
+const productionOrderGroupBy = vi.fn();
+
+vi.mock("@/lib/prisma", () => ({
+  prisma: {
+    store: { findMany: (...a: unknown[]) => storeFindMany(...a) },
+    sale: { groupBy: (...a: unknown[]) => saleGroupBy(...a), findMany: (...a: unknown[]) => saleFindMany(...a) },
+    return: { groupBy: (...a: unknown[]) => returnGroupBy(...a) },
+    stockSnapshot: { findMany: (...a: unknown[]) => stockSnapshotFindMany(...a) },
+    stockMinimumRule: { findMany: (...a: unknown[]) => stockMinimumRuleFindMany(...a) },
+    classificacaoProduto: { findMany: (...a: unknown[]) => classificacaoProdutoFindMany(...a) },
+    productionOrder: { groupBy: (...a: unknown[]) => productionOrderGroupBy(...a) },
+  },
+}));
+
+vi.mock("../core", async (importActual) => {
+  const actual = await importActual<typeof import("../core")>();
+  return { ...actual, cacheAsync: async (_key: string, _ttl: number, fn: () => Promise<unknown>) => fn() };
+});
+
+const COD = "COD-NOVO";
+
+function stockRow(storeId: string) {
+  return {
+    storeId,
+    cod: COD,
+    grupo: "Grupo X",
+    produto: "Produto Novo",
+    tamanho: "M",
+    colecao: "Verão 27",
+    quantidadeDisponivel: 10,
+    estoqueMinimo: null,
+    valorCusto: null,
+  };
+}
+
+describe("distribuicao-estoque (camada de dados) — velocidadeDiaria não dilui histórico parcial", () => {
+  beforeEach(() => {
+    storeFindMany.mockReset().mockResolvedValue([
+      { id: "store-a", name: "Loja A", code: "LA", displayGroup: null, sellsProducts: true },
+      { id: "store-b", name: "Loja B", code: "LB", displayGroup: null, sellsProducts: true },
+    ]);
+    returnGroupBy.mockReset().mockResolvedValue([]);
+    saleFindMany.mockReset().mockResolvedValue([]);
+    stockMinimumRuleFindMany.mockReset().mockResolvedValue([]);
+    classificacaoProdutoFindMany.mockReset().mockResolvedValue([]);
+    productionOrderGroupBy.mockReset().mockResolvedValue([]);
+
+    stockSnapshotFindMany.mockReset().mockImplementation((args: { distinct?: string[] }) => {
+      if (args.distinct) {
+        return Promise.resolve([{ cod: COD, produto: "Produto Novo", grupo: "Grupo X", cor: null }]);
+      }
+      // Estoque só em Loja A — Loja B existe só pra satisfazer o mínimo de 2 posições visíveis.
+      return Promise.resolve([stockRow("store-a")]);
+    });
+  });
+
+  it("cod lançado há 10 dias, vendeu 20un nos últimos 30 dias: velocidade usa os 10 dias reais, não 30 fixos — flipa o diagnóstico pra cobertura_critica", async () => {
+    const dezDiasAtras = new Date(Date.now() - 10 * 86_400_000);
+    saleGroupBy.mockReset().mockImplementation((args: { by?: string[]; _count?: unknown; _min?: unknown; where?: { saleDate?: { gte: Date } } }) => {
+      if (args._count) {
+        return Promise.resolve([
+          { storeId: "store-a", _count: { _all: 1 } },
+          { storeId: "store-b", _count: { _all: 1 } },
+        ]);
+      }
+      if (args._min) return Promise.resolve([{ cod: COD, _min: { saleDate: dezDiasAtras } }]);
+      // vendas30/60/90 (by storeId+cod, _sum) — mesmas 20un em todas as 3 janelas (só vendeu
+      // nos últimos 10 dias, então entram em qualquer janela >=10 dias).
+      return Promise.resolve([{ storeId: "store-a", cod: COD, _sum: { quantidade: 20 } }]);
+    });
+
+    const { getComparacaoCompleta } = await import("../distribuicao-estoque");
+    const { variantes } = await getComparacaoCompleta({});
+    const v = variantes.find((x) => x.cod === COD)!;
+    const lojaA = v.porLoja.find((l) => l.storeName === "Loja A")!;
+
+    // 20un / 10 dias reais = 2/dia — NUNCA 20/30 ≈ 0,667/dia (diluído, bug antigo).
+    expect(lojaA.velocidadeDiaria).toBeCloseTo(2, 1);
+    // coberturaDias = 10 estoque / 2/dia = 5 dias -> cobertura_critica (<7). Com a diluição
+    // antiga seria 10/0,667=15 dias -> "equilibrado", mascarando a ruptura real.
+    expect(lojaA.coberturaDias).toBeCloseTo(5, 0);
+    expect(lojaA.diagnostico).toBe("cobertura_critica");
+  });
+
+  it("cod com histórico ANTIGO (>30 dias): velocidade continua idêntica a antes (divide por 30, sem mudança de comportamento)", async () => {
+    const cemDiasAtras = new Date(Date.now() - 100 * 86_400_000);
+    saleGroupBy.mockReset().mockImplementation((args: { _count?: unknown; _min?: unknown }) => {
+      if (args._count) {
+        return Promise.resolve([
+          { storeId: "store-a", _count: { _all: 1 } },
+          { storeId: "store-b", _count: { _all: 1 } },
+        ]);
+      }
+      if (args._min) return Promise.resolve([{ cod: COD, _min: { saleDate: cemDiasAtras } }]);
+      return Promise.resolve([{ storeId: "store-a", cod: COD, _sum: { quantidade: 30 } }]);
+    });
+
+    const { getComparacaoCompleta } = await import("../distribuicao-estoque");
+    const { variantes } = await getComparacaoCompleta({});
+    const v = variantes.find((x) => x.cod === COD)!;
+    const lojaA = v.porLoja.find((l) => l.storeName === "Loja A")!;
+
+    // 30un / 30 dias (travado no teto) = 1/dia — mesmo valor que a fórmula antiga (30/30) dava.
+    expect(lojaA.velocidadeDiaria).toBeCloseTo(1, 1);
+  });
+
+  it("cod que nunca vendeu (sem primeira venda) e sem venda no período: velocidadeDiaria fica 0, nunca divide por zero", async () => {
+    saleGroupBy.mockReset().mockImplementation((args: { _count?: unknown; _min?: unknown }) => {
+      if (args._count) {
+        return Promise.resolve([
+          { storeId: "store-a", _count: { _all: 1 } },
+          { storeId: "store-b", _count: { _all: 1 } },
+        ]);
+      }
+      if (args._min) return Promise.resolve([]); // nunca vendeu
+      return Promise.resolve([]); // sem venda em nenhuma janela
+    });
+
+    const { getComparacaoCompleta } = await import("../distribuicao-estoque");
+    const { variantes } = await getComparacaoCompleta({});
+    const v = variantes.find((x) => x.cod === COD)!;
+    const lojaA = v.porLoja.find((l) => l.storeName === "Loja A")!;
+
+    expect(lojaA.velocidadeDiaria).toBe(0);
+    expect(lojaA.coberturaDias).toBeNull();
+  });
+});
