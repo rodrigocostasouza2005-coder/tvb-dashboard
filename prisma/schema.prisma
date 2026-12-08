@@ -550,6 +550,10 @@ model Sale {
 
   store           Store            @relation(fields: [storeId], references: [id])
   clienteCadastro ClienteCadastro? @relation(fields: [clienteCadastroId], references: [id])
+  // Reconciliação Sale(fatura)<->Return(vendaspdv) do canal cd-atacado — ver vinculoSaleId em
+  // Return pro porquê. Lista porque mais de uma Return pode, em tese, apontar pra mesma Sale
+  // (ex: devolução parcial em mais de uma ordem).
+  returnsVinculadas Return[]
 
   @@unique([storeId, dapicVendaId, itemIndex])
   @@index([storeId, saleDate])
@@ -673,13 +677,27 @@ model Return {
   status       String    @default("Fechada")
   canceladaEm  DateTime?
 
-  store Store @relation(fields: [storeId], references: [id])
+  // Reconciliação Sale(fatura)<->Return(vendaspdv) do canal cd-atacado (Etapa 8, 2026-12-02):
+  // dapicVendaId NÃO é chave compartilhada entre os dois lados nesse canal (Sale vem de /faturas,
+  // Return vem de /vendaspdv — espaços de Id diferentes, colisão numérica só por acaso em ~3% dos
+  // casos). vinculoSaleId guarda o match real, achado via Cliente.Id + cronologia + produto/tamanho
+  // + valor (igual ou valor-menos-frete, já que frete nunca é devolvido ao cliente) — ver
+  // src/lib/reconciliacao/sale-return-cdatacado.ts e scripts/backfill-reconciliacao-cdatacado-c1c2.ts.
+  // Nullable e preenchido só pra casos C1/C2 (match único e inequívoco); C3 (fatura ambígua) e X
+  // (conflito de quantidade) ficam de fora de propósito, decisão manual do Rodrigo depois.
+  // onDelete SetNull: se a Sale vinculada for removida por algum motivo, a Return não é perdida,
+  // só desvincula.
+  vinculoSaleId String?
+
+  store       Store @relation(fields: [storeId], references: [id])
+  vinculoSale Sale? @relation(fields: [vinculoSaleId], references: [id], onDelete: SetNull)
 
   @@unique([storeId, dapicVendaId, itemIndex])
   @@index([storeId, returnDate])
   @@index([marca])
   @@index([tabelaPreco])
   @@index([status])
+  @@index([vinculoSaleId])
 }
 
 // Item "Tipo=Brinde" (vendaspdv/faturas) — antes era descartado no sync. Pedido do Rodrigo em
