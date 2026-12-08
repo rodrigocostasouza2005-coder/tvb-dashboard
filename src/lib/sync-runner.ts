@@ -1420,12 +1420,22 @@ async function doSync() {
   const cdAtacadoClient = clients.find((c) => c.label === "cd-atacado");
   const outrasLojas = clients.filter((c) => c.label !== "cd-atacado");
 
-  // Escalona o 1º request de cada token (2s de intervalo) — só pesa quando o cache de token
-  // (DapicTokenCache) está frio pros 5 de uma vez (1ª sync depois do deploy, ou depois de ~24h
-  // quando todos os tokens expiram meio juntos), mas garante que os até 5 logins nunca disparem
-  // no mesmo segundo, sobrando folga de verdade dentro do rate limit de 5/60s do DAPIC mesmo se
-  // outra coisa (self-heal, Force Sync manual) acontecer no mesmo instante.
-  const STAGGER_MS = 2_000;
+  // Escalona o 1º request de cada token — só pesa quando o cache de token (DapicTokenCache) está
+  // frio pros 5 de una vez (1ª sync depois do deploy, ou depois de ~24h quando todos os tokens
+  // expiram meio juntos), mas garante que os até 5 logins nunca disparem no mesmo segundo, sobrando
+  // folga de verdade dentro do rate limit de 5/60s do DAPIC mesmo se outra coisa (self-heal, Force
+  // Sync manual) acontecer no mesmo instante.
+  //
+  // Mitigação (2026-12-08, incidente real): DAPIC começou a devolver 429 em endpoints de DADO
+  // (ex: /armazenadores/produtos do Leblon), não só login — persistente mesmo depois dos 5
+  // retries com backoff já existentes em .fetch() (~62s de espera total). Com 2s de intervalo, as
+  // ~5 lojas ficavam todas paginando dado em paralelo quase ao mesmo tempo, somando pressão real
+  // sobre o rate limit do DAPIC pro lado de dados (não só login). Subido pra 8s: reduz quantas
+  // lojas ficam buscando página ao mesmo tempo, sem estourar o orçamento de 300s da função (pior
+  // caso: +18s pra última de 4 lojas começar, bem menor que o tempo que cada loja já leva
+  // paginando). Mitigação de melhor esforço — se o rate limit for mesmo saturação do lado do
+  // DAPIC (não da nossa concorrência), isso reduz a pressão mas não garante recuperação total.
+  const STAGGER_MS = 8_000;
 
   const [results, ordensProducaoResult, totalClientes] = await Promise.all([
     (async () => {
