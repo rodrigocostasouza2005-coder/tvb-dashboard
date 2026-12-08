@@ -160,6 +160,39 @@ describe("getReplenishmentPorVendas — produto antigo que ficou zerado e voltou
     expect(result[0].precisaRepor).toBe(true);
   });
 
+  // Achado real (2026-12-08, Rodrigo: "Legend Mar" tam.40 parou de pedir QUALQUER reposição
+  // depois do fix da "última zerada" acima) — posição que vendeu tudo e está zerada HOJE (zero
+  // como consequência da própria venda, sem nenhum reabastecimento depois na série) não pode
+  // contar como "última zerada" — isso zerava diasComDado e escondia a necessidade por completo.
+  it("vendeu tudo e está zerado HOJE (zero no fim da série, sem reabastecimento depois): diasComDado usa a 1ª venda normalmente, não zera", async () => {
+    const tresDiasAtras = new Date(Date.now() - 3 * 86_400_000);
+    const linha = stockRow({ storeId: LOJA_ID, cod: "COD-3", quantidadeDisponivel: 0 });
+    const linhaCd = stockRow({ storeId: CD_ID, cod: "COD-3", quantidadeDisponivel: 50 });
+    stockSnapshotFindMany.mockResolvedValueOnce([linha]).mockResolvedValueOnce([linhaCd]);
+
+    saleGroupBy
+      .mockResolvedValueOnce([{ storeId: LOJA_ID, cod: "COD-3", _sum: { quantidade: 6 } }])
+      .mockResolvedValueOnce([{ storeId: LOJA_ID, cod: "COD-3", _min: { saleDate: tresDiasAtras } }]);
+
+    // Série declinando até zero HOJE, sem nenhum dia depois com estoque positivo — zero é
+    // consequência de vender tudo, não uma barreira anterior à venda.
+    stockSnapshotDiarioFindMany.mockResolvedValueOnce([
+      { storeId: LOJA_ID, cod: "COD-3", data: new Date(tresDiasAtras.getTime() - 86_400_000), quantidadeDisponivel: 6 },
+      { storeId: LOJA_ID, cod: "COD-3", data: new Date(tresDiasAtras.getTime() + 86_400_000), quantidadeDisponivel: 3 },
+      { storeId: LOJA_ID, cod: "COD-3", data: new Date(), quantidadeDisponivel: 0 },
+    ]);
+
+    const { getReplenishmentPorVendas } = await import("../estoque");
+    const result = await getReplenishmentPorVendas({ storeIds: undefined, grupoIn: undefined });
+
+    expect(result).toHaveLength(1);
+    // diasComDado = dias desde a 1ª venda (3), NÃO 0 — a zerada de hoje não conta.
+    expect(result[0].diasComDado).toBe(3);
+    // Amostra curta (3 < 7): amortecido pro total vendido de verdade (6), nunca 0.
+    expect(result[0].mediaVendaSemanal).toBeCloseTo(6, 0);
+    expect(result[0].precisaRepor).toBe(true);
+  });
+
   it("SEM a correção (mesmo cenário), diasComDado usaria os 100 dias da 1ª venda — diluiria a venda real e pediria só 1 (bug real do Rodrigo) — trava a regressão", () => {
     const necessidadeComBug = Math.max(Math.ceil((6 / 100) * 7), 1); // fórmula antiga: só diasDesdePrimeiraVenda
     const necessidadeCorrigida = Math.max(Math.ceil(Math.min((6 / 7) * 7, 6)), 1); // fórmula nova: última zerada + amortecimento

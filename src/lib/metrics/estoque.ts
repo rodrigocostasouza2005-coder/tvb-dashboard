@@ -721,12 +721,34 @@ export async function getReplenishmentPorVendas(
   // dia mais recente em que a posição ficou zerada DENTRO da janela — a venda só pode refletir
   // ritmo de venda a partir de quando a loja voltou a ter o que vender. Loja/cod sem nenhum dia
   // zerado no histórico disponível não é afetada (mantém o cálculo de sempre).
-  const ultimaZeradaByKey = new Map<string, Date>();
+  //
+  // Achado real (2026-12-08, Rodrigo: "Legend Mar" tam.40 parou de pedir QUALQUER reposição
+  // depois do fix acima) — um dia zerado só conta como "zerada relevante" se existir um dia
+  // DEPOIS dele, dentro do histórico, com estoque de novo positivo (reabastecimento real). Sem
+  // essa condição, uma posição que vendeu tudo e está zerada HOJE (zero como CONSEQUÊNCIA da
+  // própria venda, não como barreira antes dela) tinha diasComDado zerado pra 0 — zerando
+  // mediaVendaSemanal e escondendo a necessidade real por completo.
+  const porKeyOrdenado = new Map<string, { data: Date; qtd: number }[]>();
   for (const s of snapshotsDiarios) {
-    if (s.quantidadeDisponivel > 0) continue;
     const key = `${s.storeId}::${s.cod}`;
-    const atual = ultimaZeradaByKey.get(key);
-    if (!atual || s.data > atual) ultimaZeradaByKey.set(key, s.data);
+    const arr = porKeyOrdenado.get(key) ?? [];
+    arr.push({ data: s.data, qtd: s.quantidadeDisponivel });
+    porKeyOrdenado.set(key, arr);
+  }
+  const ultimaZeradaByKey = new Map<string, Date>();
+  for (const [key, snaps] of porKeyOrdenado) {
+    const ordenado = [...snaps].sort((a, b) => a.data.getTime() - b.data.getTime());
+    let houveReabastecimentoDepois = false;
+    for (let i = ordenado.length - 1; i >= 0; i--) {
+      if (ordenado[i].qtd > 0) {
+        houveReabastecimentoDepois = true;
+        continue;
+      }
+      if (houveReabastecimentoDepois) {
+        ultimaZeradaByKey.set(key, ordenado[i].data);
+        break;
+      }
+    }
   }
 
   // Necessidade bruta por linha, SEM AINDA aplicar o teto do CD — o teto agora é compartilhado
