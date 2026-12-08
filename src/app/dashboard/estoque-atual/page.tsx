@@ -45,6 +45,10 @@ export default async function EstoqueAtualPage({
   const totalQuantidade = rows.reduce((sum, r) => sum + r.quantidade, 0);
   const totalCusto = rows.reduce((sum, r) => sum + r.valorCusto, 0);
   const totalVenda = rows.reduce((sum, r) => sum + r.valorVenda, 0);
+  // Achado 2026-12-07 (varredura sistemática, princípio "nunca trate custo ausente como 0
+  // silenciosamente"): linha sem valorCusto contribui 0 pro total — correto matematicamente, mas
+  // sem aviso parecia "estoque de baixo valor" em vez de "dado incompleto". Hoje 0 no dev.
+  const totalSemCusto = rows.reduce((sum, r) => sum + r.semCustoCount, 0);
 
   return (
     <div>
@@ -67,6 +71,11 @@ export default async function EstoqueAtualPage({
           <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-1)] shadow-[0_1px_2px_rgba(0,0,0,0.04)] p-4">
             <div className="text-xs font-medium text-[var(--text-muted)]">Valor de custo total</div>
             <div className="mt-1 text-2xl font-semibold tabular-nums">{formatBRL(totalCusto)}</div>
+            {totalSemCusto > 0 && (
+              <div className="mt-1 text-xs text-[var(--status-warning)]">
+                {totalSemCusto} linha(s) sem custo cadastrado, não entram neste total
+              </div>
+            )}
           </div>
         )}
         {showFinancials && (

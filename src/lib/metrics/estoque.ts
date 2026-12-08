@@ -963,18 +963,24 @@ export async function getVarejoPriceMap(): Promise<Map<string, number>> {
 export async function getEstoqueAtual(filters: Pick<DashboardFilters, "storeIds" | "grupoIn">, dimension: Dimension) {
   const [stock, varejoPrices] = await Promise.all([latestStockSnapshots(filters), getVarejoPriceMap()]);
 
-  const byKey = new Map<string, { quantidade: number; valorCusto: number; valorVenda: number }>();
+  const byKey = new Map<string, { quantidade: number; valorCusto: number; valorVenda: number; semCustoCount: number }>();
   for (const s of stock) {
     const key = dimensionKey(dimension, s);
-    const acc = byKey.get(key) ?? { quantidade: 0, valorCusto: 0, valorVenda: 0 };
+    const acc = byKey.get(key) ?? { quantidade: 0, valorCusto: 0, valorVenda: 0, semCustoCount: 0 };
     acc.quantidade += s.quantidadeDisponivel;
+    // Correção 2026-12-07 (varredura sistemática pelo princípio "nunca trate custo ausente como 0
+    // silenciosamente", já aplicado em compras-inteligencia.ts/getStockAging): a soma em si
+    // continua igual (linha sem custo sempre contribuía 0 pro total, matematicamente correto),
+    // mas agora conta quantas linhas ficaram de fora — sem isso, um totalCusto baixo por SKUs sem
+    // custo cadastrado parecia "estoque de baixo valor" em vez de "dado incompleto".
+    if (s.valorCusto == null) acc.semCustoCount += 1;
     acc.valorCusto += (s.valorCusto ?? 0) * s.quantidadeDisponivel;
     acc.valorVenda += (varejoPrices.get(s.cod) ?? 0) * s.quantidadeDisponivel;
     byKey.set(key, acc);
   }
 
   return [...byKey.entries()]
-    .map(([key, v]) => ({ key, quantidade: v.quantidade, valorCusto: v.valorCusto, valorVenda: v.valorVenda }))
+    .map(([key, v]) => ({ key, quantidade: v.quantidade, valorCusto: v.valorCusto, valorVenda: v.valorVenda, semCustoCount: v.semCustoCount }))
     .sort((a, b) => b.quantidade - a.quantidade);
 }
 
@@ -983,11 +989,13 @@ export async function getEstoqueAtual(filters: Pick<DashboardFilters, "storeIds"
 export async function getEstoqueAtualPorGrupoProduto(filters: Pick<DashboardFilters, "storeIds" | "grupoIn">) {
   const [stock, varejoPrices] = await Promise.all([latestStockSnapshots(filters), getVarejoPriceMap()]);
   // Chave composta separada — evita depender de split de string no nome do produto.
-  const byKey = new Map<string, { grupo: string; produto: string; quantidade: number; valorCusto: number; valorVenda: number }>();
+  const byKey = new Map<string, { grupo: string; produto: string; quantidade: number; valorCusto: number; valorVenda: number; semCustoCount: number }>();
   for (const s of stock) {
     const mapKey = `${s.grupo}\x00${s.produto}`;
-    const acc = byKey.get(mapKey) ?? { grupo: s.grupo, produto: s.produto, quantidade: 0, valorCusto: 0, valorVenda: 0 };
+    const acc = byKey.get(mapKey) ?? { grupo: s.grupo, produto: s.produto, quantidade: 0, valorCusto: 0, valorVenda: 0, semCustoCount: 0 };
     acc.quantidade += s.quantidadeDisponivel;
+    // Mesmo princípio de getEstoqueAtual acima — nunca esconder quantas linhas ficaram sem custo.
+    if (s.valorCusto == null) acc.semCustoCount += 1;
     acc.valorCusto += (s.valorCusto ?? 0) * s.quantidadeDisponivel;
     acc.valorVenda += (varejoPrices.get(s.cod) ?? 0) * s.quantidadeDisponivel;
     byKey.set(mapKey, acc);
@@ -1006,6 +1014,7 @@ export async function getEstoqueAtualPorGrupoProduto(filters: Pick<DashboardFilt
       quantidade: v.quantidade,
       valorCusto: v.valorCusto,
       valorVenda: v.valorVenda,
+      semCustoCount: v.semCustoCount,
     }))
     .sort((a, b) => b.quantidade - a.quantidade);
 }
@@ -1016,18 +1025,20 @@ export async function getEstoqueAtualPorGrupoProduto(filters: Pick<DashboardFilt
 // escolher um tamanho e ver quais produtos têm estoque nele.
 export async function getEstoqueAtualPorTamanhoProduto(filters: Pick<DashboardFilters, "storeIds" | "grupoIn">) {
   const [stock, varejoPrices] = await Promise.all([latestStockSnapshots(filters), getVarejoPriceMap()]);
-  const byKey = new Map<string, { tamanho: string; produto: string; quantidade: number; valorCusto: number; valorVenda: number }>();
+  const byKey = new Map<string, { tamanho: string; produto: string; quantidade: number; valorCusto: number; valorVenda: number; semCustoCount: number }>();
   for (const s of stock) {
     const tamanho = s.tamanho && s.tamanho.trim() ? s.tamanho : "—";
     const mapKey = `${tamanho}\x00${s.produto}`;
-    const acc = byKey.get(mapKey) ?? { tamanho, produto: s.produto, quantidade: 0, valorCusto: 0, valorVenda: 0 };
+    const acc = byKey.get(mapKey) ?? { tamanho, produto: s.produto, quantidade: 0, valorCusto: 0, valorVenda: 0, semCustoCount: 0 };
     acc.quantidade += s.quantidadeDisponivel;
+    // Mesmo princípio de getEstoqueAtual acima.
+    if (s.valorCusto == null) acc.semCustoCount += 1;
     acc.valorCusto += (s.valorCusto ?? 0) * s.quantidadeDisponivel;
     acc.valorVenda += (varejoPrices.get(s.cod) ?? 0) * s.quantidadeDisponivel;
     byKey.set(mapKey, acc);
   }
   return [...byKey.values()]
-    .map((v) => ({ tamanho: v.tamanho, key: v.produto, quantidade: v.quantidade, valorCusto: v.valorCusto, valorVenda: v.valorVenda }))
+    .map((v) => ({ tamanho: v.tamanho, key: v.produto, quantidade: v.quantidade, valorCusto: v.valorCusto, valorVenda: v.valorVenda, semCustoCount: v.semCustoCount }))
     .sort((a, b) => b.quantidade - a.quantidade);
 }
 

@@ -9,6 +9,7 @@ export type FamiliaRow = {
   unidadesLiquidas: number;
   estoqueAtual: number;
   valorEstoqueCusto: number;
+  estoqueSemCustoCount: number;
   custoPorPeca: number | null;
   precoMedio: number | null;
   sellThrough: number | null;
@@ -69,7 +70,17 @@ export function CustoFamiliaTable({ rows }: { rows: FamiliaRow[] }) {
               <td className="px-3 py-2 whitespace-nowrap text-right tabular-nums font-semibold text-[var(--text-primary)]">{cellPct(r.margemPct)}</td>
               <td className="px-3 py-2 whitespace-nowrap text-right tabular-nums text-[var(--text-secondary)]">{formatNumber(r.unidadesLiquidas)}</td>
               <td className="px-3 py-2 whitespace-nowrap text-right tabular-nums text-[var(--text-secondary)]">{formatNumber(r.estoqueAtual)}</td>
-              <td className="px-3 py-2 whitespace-nowrap text-right tabular-nums text-[var(--text-secondary)]">{cellBRL(r.valorEstoqueCusto)}</td>
+              <td className="px-3 py-2 whitespace-nowrap text-right tabular-nums text-[var(--text-secondary)]">
+                {cellBRL(r.valorEstoqueCusto)}
+                {r.estoqueSemCustoCount > 0 && (
+                  <span
+                    className="ml-1.5 text-[10px] text-[var(--text-muted)]"
+                    title={`${formatNumber(r.estoqueSemCustoCount)} linha(s) de estoque sem custo cadastrado — não entraram neste total.`}
+                  >
+                    ⚠
+                  </span>
+                )}
+              </td>
               <td className="px-3 py-2 whitespace-nowrap text-right tabular-nums text-[var(--text-secondary)]">{cellBRL(r.custoPorPeca)}</td>
               <td className="px-3 py-2 whitespace-nowrap text-right tabular-nums text-[var(--text-secondary)]">{cellBRL(r.precoMedio)}</td>
               <td className="px-3 py-2 whitespace-nowrap text-right tabular-nums text-[var(--text-secondary)]">{cellPct(r.sellThrough)}</td>
