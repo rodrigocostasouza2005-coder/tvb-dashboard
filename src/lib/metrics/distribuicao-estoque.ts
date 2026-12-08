@@ -1340,6 +1340,7 @@ async function montarComparacaoSemCache(filters: ComparacaoFiltro): Promise<Comp
     classificacoes,
     primeirasVendas,
     primeirasProducoes,
+    snapshotsDiarios,
   ] = await Promise.all([
     prisma.sale.groupBy({
       by: ["storeId", "cod"],
@@ -1407,6 +1408,14 @@ async function montarComparacaoSemCache(filters: ComparacaoFiltro): Promise<Comp
       where: { cod: { in: cods }, status: "Finalizado", dataFinalizacaoProducao: { not: null } },
       _min: { dataFinalizacaoProducao: true },
     }),
+    // Achado real (2026-12-08, auditoria pós-fix): o mesmo problema da "Classic Grafite" (zerou
+    // no meio da janela, reabasteceu, venda recente diluída pelos dias zerados) existia aqui
+    // também, numa engrenagem diferente de getReplenishmentPorVendas (estoque.ts, já corrigido
+    // na mesma data) — ver uso de ultimaZeradaPorPosicaoKey abaixo.
+    prisma.stockSnapshotDiario.findMany({
+      where: { storeId: { in: storeIds }, cod: { in: cods }, data: { gte: desde(JANELA_DIAS.d90) } },
+      select: { storeId: true, cod: true, data: true, quantidadeDisponivel: true },
+    }),
   ]);
 
   const tipoCompraPorCod = new Map([...classificacoes.entries()].map(([cod, c]) => [cod, c.tipoCompra]));
@@ -1434,6 +1443,41 @@ async function montarComparacaoSemCache(filters: ComparacaoFiltro): Promise<Comp
     const k = key(p.posicaoId, s.cod);
     estoquePorPosicao.set(k, (estoquePorPosicao.get(k) ?? 0) + s.quantidadeDisponivel);
     if (s.estoqueMinimo != null) minimoDapicPorPosicao.set(k, Math.max(minimoDapicPorPosicao.get(k) ?? 0, s.estoqueMinimo));
+  }
+
+  // Achado real (2026-12-08, auditoria pós-fix de "Classic Grafite"/"Legend Mar"): mesma classe
+  // de bug também aqui — posição que ficou zerada no meio da janela e reabasteceu tinha a venda
+  // recente diluída pelos dias inteiros (incluindo os zerados), e posição que vendeu tudo e está
+  // zerada HOJE (sem reabastecimento depois) não pode ter isso confundido com uma barreira real.
+  // Mesmo algoritmo e mesma regra de `getReplenishmentPorVendas` (estoque.ts): um dia zerado só
+  // conta como "última zerada relevante" se existir um dia DEPOIS dele, na série, com estoque
+  // positivo de novo (reabastecimento real) — agregado por POSIÇÃO (soma os storeIds da mesma
+  // posição por dia, mesma convenção de estoquePorPosicao acima), não por storeId isolado.
+  const estoqueDiarioPorPosicao = new Map<string, Map<number, number>>();
+  for (const s of snapshotsDiarios) {
+    const p = posicaoDeStore.get(s.storeId);
+    if (!p) continue;
+    const k = key(p.posicaoId, s.cod);
+    const porDia = estoqueDiarioPorPosicao.get(k) ?? new Map<number, number>();
+    const dataMs = s.data.getTime();
+    porDia.set(dataMs, (porDia.get(dataMs) ?? 0) + s.quantidadeDisponivel);
+    estoqueDiarioPorPosicao.set(k, porDia);
+  }
+  const ultimaZeradaPorPosicaoKey = new Map<string, Date>();
+  for (const [k, porDia] of estoqueDiarioPorPosicao) {
+    const ordenado = [...porDia.entries()].sort((a, b) => a[0] - b[0]);
+    let houveReabastecimentoDepois = false;
+    for (let i = ordenado.length - 1; i >= 0; i--) {
+      const [dataMs, qtd] = ordenado[i];
+      if (qtd > 0) {
+        houveReabastecimentoDepois = true;
+        continue;
+      }
+      if (houveReabastecimentoDepois) {
+        ultimaZeradaPorPosicaoKey.set(k, new Date(dataMs));
+        break;
+      }
+    }
   }
 
   function agregarVendas(rows: { storeId: string; cod: string; _sum: { quantidade: number | null } }[]) {
@@ -1485,11 +1529,19 @@ async function montarComparacaoSemCache(filters: ComparacaoFiltro): Promise<Comp
     // nova — zero custo adicional.
     const primeiraVendaCod = primeiraVendaPorCod.get(cod) ?? null;
     const diasComDadoCod = primeiraVendaCod ? Math.floor((agora.getTime() - primeiraVendaCod.getTime()) / 86_400_000) : 0;
-    const diasComDado30 = Math.min(diasComDadoCod, JANELA_DIAS.d30);
-    const diasComDado90 = Math.min(diasComDadoCod, JANELA_DIAS.d90);
+    const diasComDado30Cod = Math.min(diasComDadoCod, JANELA_DIAS.d30);
+    const diasComDado90Cod = Math.min(diasComDadoCod, JANELA_DIAS.d90);
     const porLoja: VariantePorLoja[] = todasPosicoes.map((p) => {
       const k = key(p.posicaoId, cod);
       const estoqueAtual = estoquePorPosicao.get(k) ?? 0;
+      // Teto adicional POR POSIÇÃO (não por cod inteiro): se esta posição específica ficou
+      // zerada e só reabasteceu há N dias (com reabastecimento real depois, ver
+      // ultimaZeradaPorPosicaoKey acima), nenhuma venda anterior a isso pode contar pra velocidade
+      // desta posição — mesmo com o cod como um todo tendo histórico mais antigo em outra loja.
+      const ultimaZeradaPos = ultimaZeradaPorPosicaoKey.get(k);
+      const diasDesdeUltimaZeradaPos = ultimaZeradaPos ? Math.floor((agora.getTime() - ultimaZeradaPos.getTime()) / 86_400_000) : null;
+      const diasComDado30 = Math.min(diasComDado30Cod, diasDesdeUltimaZeradaPos ?? Infinity);
+      const diasComDado90 = Math.min(diasComDado90Cod, diasDesdeUltimaZeradaPos ?? Infinity);
       // Demanda das lojas só entra pra posição CD/Site (ver vendasEfetivasCdSite) — pra uma loja
       // comum isto é sempre 0, então vendasEfetivasCdSite(própria, 0) = própria, sem mudar nada.
       // `vendasSite90PorCod` (sinal de potencial online, usado só no recolhimento) continua

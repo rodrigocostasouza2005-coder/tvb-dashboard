@@ -15,6 +15,7 @@ const saleGroupBy = vi.fn();
 const saleFindMany = vi.fn();
 const returnGroupBy = vi.fn();
 const stockSnapshotFindMany = vi.fn();
+const stockSnapshotDiarioFindMany = vi.fn();
 const stockMinimumRuleFindMany = vi.fn();
 const classificacaoProdutoFindMany = vi.fn();
 const productionOrderGroupBy = vi.fn();
@@ -25,6 +26,7 @@ vi.mock("@/lib/prisma", () => ({
     sale: { groupBy: (...a: unknown[]) => saleGroupBy(...a), findMany: (...a: unknown[]) => saleFindMany(...a) },
     return: { groupBy: (...a: unknown[]) => returnGroupBy(...a) },
     stockSnapshot: { findMany: (...a: unknown[]) => stockSnapshotFindMany(...a) },
+    stockSnapshotDiario: { findMany: (...a: unknown[]) => stockSnapshotDiarioFindMany(...a) },
     stockMinimumRule: { findMany: (...a: unknown[]) => stockMinimumRuleFindMany(...a) },
     classificacaoProduto: { findMany: (...a: unknown[]) => classificacaoProdutoFindMany(...a) },
     productionOrder: { groupBy: (...a: unknown[]) => productionOrderGroupBy(...a) },
@@ -63,6 +65,9 @@ describe("distribuicao-estoque (camada de dados) — velocidadeDiaria não dilui
     stockMinimumRuleFindMany.mockReset().mockResolvedValue([]);
     classificacaoProdutoFindMany.mockReset().mockResolvedValue([]);
     productionOrderGroupBy.mockReset().mockResolvedValue([]);
+    // Sem histórico diário de estoque por padrão — não afeta diasComDado (mantém o cálculo por
+    // dias-desde-1ª-venda do cod) a menos que um teste sobrescreva explicitamente.
+    stockSnapshotDiarioFindMany.mockReset().mockResolvedValue([]);
 
     stockSnapshotFindMany.mockReset().mockImplementation((args: { distinct?: string[] }) => {
       if (args.distinct) {
@@ -128,6 +133,45 @@ describe("distribuicao-estoque (camada de dados) — velocidadeDiaria não dilui
     // partir de 1 venda só). Amortecido: min(0,5; 1un/7dias) ≈ 0,143un/dia.
     expect(lojaA.velocidadeDiaria).toBeCloseTo(1 / 7, 2);
     expect(lojaA.velocidadeDiaria).toBeLessThan(0.5);
+  });
+
+  // Achado real (2026-12-08, auditoria pós-fix de "Classic Grafite"/estoque.ts): posição
+  // específica que ficou zerada no meio da janela de 30 dias e reabasteceu há poucos dias tinha
+  // a venda recente diluída pelo histórico ANTIGO do cod (1ª venda há muito tempo, em OUTRA
+  // loja), mascarando a velocidade real desta posição.
+  it("cod antigo (1ª venda há 100 dias noutra loja), mas Loja A zerou e só reabasteceu há 5 dias: diasComDado usa a última zerada da POSIÇÃO, não o histórico do cod", async () => {
+    const cemDiasAtras = new Date(Date.now() - 100 * 86_400_000);
+    const cincoDiasAtras = new Date(Date.now() - 5 * 86_400_000);
+    saleGroupBy.mockReset().mockImplementation((args: { _count?: unknown; _min?: unknown }) => {
+      if (args._count) {
+        return Promise.resolve([
+          { storeId: "store-a", _count: { _all: 1 } },
+          { storeId: "store-b", _count: { _all: 1 } },
+        ]);
+      }
+      if (args._min) return Promise.resolve([{ cod: COD, _min: { saleDate: cemDiasAtras } }]); // 1ª venda do cod, há 100 dias
+      // Só 10un vendidas, todas DEPOIS do reabastecimento (últimos 5 dias) — mesmo total em
+      // qualquer janela (30/60/90), já que não vendeu nada antes disso nesta posição.
+      return Promise.resolve([{ storeId: "store-a", cod: COD, _sum: { quantidade: 10 } }]);
+    });
+    const seisDiasAtras = new Date(cincoDiasAtras.getTime() - 86_400_000);
+    stockSnapshotDiarioFindMany.mockResolvedValueOnce([
+      { storeId: "store-a", cod: COD, data: seisDiasAtras, quantidadeDisponivel: 0 },
+      { storeId: "store-a", cod: COD, data: cincoDiasAtras, quantidadeDisponivel: 8 },
+    ]);
+
+    const { getComparacaoCompleta } = await import("../distribuicao-estoque");
+    const { variantes } = await getComparacaoCompleta({});
+    const v = variantes.find((x) => x.cod === COD)!;
+    const lojaA = v.porLoja.find((l) => l.storeName === "Loja A")!;
+
+    // Última zerada desta posição = 6 dias atrás (data do dia zerado) -> diasComDado=6, NUNCA
+    // 10/30≈0,33un/dia (diluído pelos 100 dias do cod inteiro, capados em 30 pela janela). Bruto
+    // seria 10/6≈1,667un/dia, mas 6 dias também é amostra curta (<7) — o amortecimento já
+    // corrigido hoje em cima disso trava em min(bruta, 10/7)≈1,43un/dia. Os dois fixes atuam
+    // juntos de forma consistente (nenhum anula o outro).
+    expect(lojaA.velocidadeDiaria).toBeCloseTo(10 / 7, 2);
+    expect(lojaA.velocidadeDiaria).toBeGreaterThan(10 / 30);
   });
 
   it("cod com histórico ANTIGO (>30 dias): velocidade continua idêntica a antes (divide por 30, sem mudança de comportamento)", async () => {

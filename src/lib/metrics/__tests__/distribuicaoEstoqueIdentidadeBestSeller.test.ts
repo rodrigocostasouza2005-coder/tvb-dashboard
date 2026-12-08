@@ -15,6 +15,7 @@ const saleGroupBy = vi.fn();
 const saleFindMany = vi.fn();
 const returnGroupBy = vi.fn();
 const stockSnapshotFindMany = vi.fn();
+const stockSnapshotDiarioFindMany = vi.fn();
 const stockMinimumRuleFindMany = vi.fn();
 const classificacaoProdutoFindMany = vi.fn();
 const productionOrderGroupBy = vi.fn();
@@ -28,6 +29,7 @@ vi.mock("@/lib/prisma", () => ({
     // já esperado.
     return: { groupBy: (...a: unknown[]) => returnGroupBy(...a) },
     stockSnapshot: { findMany: (...a: unknown[]) => stockSnapshotFindMany(...a) },
+    stockSnapshotDiario: { findMany: (...a: unknown[]) => stockSnapshotDiarioFindMany(...a) },
     stockMinimumRule: { findMany: (...a: unknown[]) => stockMinimumRuleFindMany(...a) },
     classificacaoProduto: { findMany: (...a: unknown[]) => classificacaoProdutoFindMany(...a) },
     productionOrder: { groupBy: (...a: unknown[]) => productionOrderGroupBy(...a) },
@@ -110,6 +112,7 @@ describe("distribuicao-estoque (camada de dados) — identidade Best Seller inte
       { produtoCor: `Produto ${COD_MANUAL_OVERRIDE}::`, tipoCompra: TipoCompraProduto.DROP },
     ]);
     productionOrderGroupBy.mockReset().mockResolvedValue([]);
+    stockSnapshotDiarioFindMany.mockReset().mockResolvedValue([]);
   });
 
   it("cod Best Seller real (colecao=BESTSELLER, sem linha manual) chega com tipoCompra=BEST_SELLER, não null", async () => {
