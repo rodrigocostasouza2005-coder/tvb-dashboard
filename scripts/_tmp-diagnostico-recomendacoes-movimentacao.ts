@@ -68,7 +68,7 @@ async function dumpReposicao(nomeBusca: string) {
   console.log(`modo VENDAS — ${vendasF.length} linha(s):`);
   for (const r of vendasF) {
     console.log(
-      `  ${r.storeName} | ${r.produto} | tam=${r.tamanho} | disp=${r.quantidadeDisponivel} | mediaVendaSemanal=${r.mediaVendaSemanal} | diasComDado=${r.diasComDado} | semGiroNoPeriodo=${r.semGiroNoPeriodo} | precisaRepor=${r.precisaRepor} | NECESSIDADE=${r.necessidadeBruta} | origem=${r.origemSugerida} | estoqueNaOrigem=${r.estoqueNaOrigem}`
+      `  ${r.storeName} | ${r.produto} | tam=${r.tamanho} | disp=${r.quantidadeDisponivel} | mediaVendaSemanal=${r.mediaVendaSemanal} | diasComDado=${r.diasComDado} | semGiroNoPeriodo=${r.semGiroNoPeriodo} | precisaRepor=${r.precisaRepor} | NECESSIDADE(falta)=${r.falta} | origem=${r.origemSugerida} | estoqueNaOrigem=${r.estoqueNaOrigem}`
     );
   }
 }
