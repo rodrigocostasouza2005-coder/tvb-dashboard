@@ -232,11 +232,11 @@ export function prepararDestinos(variantes: VariantePorLoja[], coberturaAlvoDias
   return variantes
     .filter((v) => v.diagnostico === "ruptura" || v.diagnostico === "cobertura_critica")
     .map((v) => {
-      // Velocidade de 30d pode estar artificialmente baixa/zero se a ruptura começou DENTRO da
-      // janela de 30 dias (a loja só vendeu enquanto tinha estoque) — cai pra 90d nesse caso pra
-      // não subestimar a necessidade real.
-      const velocidadeParaNecessidade = v.vendasDias30 > 0 ? v.vendasDias30 / 30 : v.vendasDias90 / 90;
-      const necessidade = Math.max(0, Math.round(velocidadeParaNecessidade * coberturaAlvoDias) - v.estoqueAtual);
+      // Correção 2026-12-08: v.velocidadeDiaria já vem corrigida pra dividir pelos dias REAIS com
+      // dado (diasComDado30/90), não pela janela cheia de 30/90 — recomputar aqui a partir de
+      // vendasDias30/90 sobre janela fixa reintroduzia o mesmo bug já corrigido em
+      // getReplenishmentPorVendas/estoque.ts e getProdutosPlanejamento/planejamento-estoque.ts.
+      const necessidade = Math.max(0, Math.round(v.velocidadeDiaria * coberturaAlvoDias) - v.estoqueAtual);
       return { v, necessidade };
     })
     .filter((d) => d.necessidade > 0)

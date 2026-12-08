@@ -23,7 +23,7 @@ import {
 } from "../distribuicao-estoque";
 
 function variante(overrides: Partial<VariantePorLoja> = {}): VariantePorLoja {
-  const base: VariantePorLoja = {
+  const merged: VariantePorLoja = {
     storeId: "store-leblon",
     storeCode: "LEBLON",
     storeName: "Leblon",
@@ -38,6 +38,14 @@ function variante(overrides: Partial<VariantePorLoja> = {}): VariantePorLoja {
     diagnostico: "sem_dado",
     ...overrides,
   };
+  // Correção 2026-12-08: quando o teste não informa velocidadeDiaria explicitamente, deriva de
+  // vendasDias30/90 (mesma convenção de produção) em vez de deixar o default fixo em 0 — um
+  // fixture com vendasDias90>0 e velocidadeDiaria=0 é inconsistente com o que distribuicao-
+  // estoque.ts garante sempre, e é exatamente o que prepararDestinos (corrigida hoje pra reusar
+  // v.velocidadeDiaria em vez de recalcular sobre janela fixa) parou de tolerar.
+  const velocidadeDiaria =
+    overrides.velocidadeDiaria ?? (merged.vendasDias30 > 0 ? merged.vendasDias30 / 30 : merged.vendasDias90 / 90);
+  const base = { ...merged, velocidadeDiaria };
   return { ...base, diagnostico: diagnosticarVariante(base, base.tipoPosicao) };
 }
 

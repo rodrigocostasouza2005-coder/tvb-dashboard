@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { prepararDestinos, type VariantePorLoja } from "../distribuicao-estoque";
 
 // Achado 2026-12-08 (pedido real do Rodrigo): mesma diluição já corrigida em
 // getReplenishmentPorVendas (estoque.ts) e getProdutosPlanejamento (planejamento-estoque.ts),
@@ -141,5 +142,33 @@ describe("distribuicao-estoque (camada de dados) — velocidadeDiaria não dilui
 
     expect(lojaA.velocidadeDiaria).toBe(0);
     expect(lojaA.coberturaDias).toBeNull();
+  });
+});
+
+// Achado desta auditoria (2026-12-08): a mesma diluição por janela fixa, já corrigida 3x hoje em
+// outras funções, ainda existia em prepararDestinos — ela recalculava a velocidade do zero a
+// partir de vendasDias30/90 sobre janela fixa (30/90) em vez de reusar v.velocidadeDiaria, que já
+// chega corrigida (dias reais com dado) no mesmo objeto.
+describe("prepararDestinos — usa v.velocidadeDiaria (dias reais), não recalcula sobre janela fixa", () => {
+  it("cod lançado há 10 dias, vendeu 20un nesses 10 dias: necessidade usa 2un/dia reais, não 20/30≈0,667un/dia diluído", () => {
+    const v: VariantePorLoja = {
+      storeId: "store-a",
+      storeCode: "LA",
+      storeName: "Loja A",
+      tipoPosicao: "loja",
+      estoqueAtual: 5,
+      vendasDias30: 20,
+      vendasDias60: 20,
+      vendasDias90: 20,
+      velocidadeDiaria: 2, // 20un / 10 dias reais com dado — não 20/30.
+      coberturaDias: 2.5,
+      estoqueMinimo: null,
+      diagnostico: "ruptura",
+    };
+
+    const [destino] = prepararDestinos([v], 30);
+
+    // round(2 * 30) - 5 = 55. Com o bug antigo (vendasDias30/30): round((20/30)*30) - 5 = 15.
+    expect(destino.necessidade).toBe(55);
   });
 });
