@@ -186,7 +186,7 @@ export default async function ReposicaoPage({
                 <th className="px-4 py-2 font-medium">Produto</th>
                 <th className="px-4 py-2 font-medium">Tamanho</th>
                 <th className="px-4 py-2 font-medium">Estoque</th>
-                <th className="px-4 py-2 font-medium">Média semanal (8 sem.)</th>
+                <th className="px-4 py-2 font-medium">Média semanal (até 8 sem.)</th>
                 <th className="px-4 py-2 font-medium">Repor</th>
                 <th className="px-4 py-2 font-medium">Repor de</th>
                 <th className="px-4 py-2 font-medium">Disponível na origem</th>
@@ -217,7 +217,21 @@ export default async function ReposicaoPage({
                         </span>
                       </span>
                     ) : (
-                      r.mediaVendaSemanal
+                      <span className="inline-flex items-center gap-1.5">
+                        {r.mediaVendaSemanal}
+                        {r.diasComDado < 56 && (
+                          <span
+                            className="rounded-full px-1.5 py-0.5 text-[10px] font-medium"
+                            style={{
+                              backgroundColor: "color-mix(in srgb, var(--status-warning) 15%, transparent)",
+                              color: "var(--status-warning)",
+                            }}
+                            title={`Produto/coleção com menos de 8 semanas de histórico de venda — média calculada sobre os ${r.diasComDado} dia(s) reais desde a 1ª venda, não sobre 56 dias cheios.`}
+                          >
+                            {r.diasComDado}d de histórico
+                          </span>
+                        )}
+                      </span>
                     )}
                   </td>
                   <td className="px-4 py-2 tabular-nums font-medium" style={{ color: "var(--status-critical)" }}>

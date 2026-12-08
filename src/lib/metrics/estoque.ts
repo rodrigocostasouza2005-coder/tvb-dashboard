@@ -679,15 +679,32 @@ export async function getReplenishmentPorVendas(
   // Janela de giro = últimas 8 semanas (56 dias) corridas até agora — não usa o filtro de Data da
   // tela (esse modo não expõe mais esse filtro).
   const JANELA_GIRO_SEMANAS = 8;
+  const JANELA_GIRO_DIAS = JANELA_GIRO_SEMANAS * 7;
   const to = new Date();
-  const from = new Date(to.getTime() - JANELA_GIRO_SEMANAS * 7 * 86400000);
+  const from = new Date(to.getTime() - JANELA_GIRO_DIAS * 86400000);
 
-  const saleAgg = await prisma.sale.groupBy({
-    by: ["storeId", "cod"],
-    where: { status: { not: "Cancelada" }, storeId: { in: storeIds }, cod: { in: cods }, saleDate: { gte: from, lte: to } },
-    _sum: { quantidade: true },
-  });
+  // Correção real (2026-12-08, pedido do Rodrigo): coleção/produto que só começou a vender há
+  // poucos dias (ex: 5 dias) tinha a venda real dividida pelas 8 semanas CHEIAS mesmo sem ter 56
+  // dias de histórico — diluindo a velocidade real (ex: 20un em 5 dias virava "2,5un/semana" em
+  // vez de "28un/semana") e deixando de sinalizar reposição que era real. Mesma classe de
+  // correção já aplicada em getVendaMediaDiariaPorCod (compras-inteligencia.ts, usada por Best
+  // Seller/Drop): divide pelo nº real de dias desde a 1ª venda, nunca pelos 56 dias cheios quando
+  // o histórico é mais curto. Primeira venda SEM filtro de data (histórico completo, não só a
+  // janela) — é o único jeito de saber se a janela real é menor que 56 dias.
+  const [saleAgg, primeiraVendaAgg] = await Promise.all([
+    prisma.sale.groupBy({
+      by: ["storeId", "cod"],
+      where: { status: { not: "Cancelada" }, storeId: { in: storeIds }, cod: { in: cods }, saleDate: { gte: from, lte: to } },
+      _sum: { quantidade: true },
+    }),
+    prisma.sale.groupBy({
+      by: ["storeId", "cod"],
+      where: { status: { not: "Cancelada" }, storeId: { in: storeIds }, cod: { in: cods } },
+      _min: { saleDate: true },
+    }),
+  ]);
   const vendasByKey = new Map(saleAgg.map((s) => [`${s.storeId}::${s.cod}`, s._sum.quantidade ?? 0]));
+  const primeiraVendaByKey = new Map(primeiraVendaAgg.map((p) => [`${p.storeId}::${p.cod}`, p._min.saleDate]));
 
   // Necessidade bruta por linha, SEM AINDA aplicar o teto do CD — o teto agora é compartilhado
   // entre todas as lojas que pedem o mesmo cod na mesma rodada (ver pool mais abaixo), em vez de
@@ -697,8 +714,15 @@ export async function getReplenishmentPorVendas(
   // função recomendava Barra=4 + Leblon=4 + Rio Sul=4 = 12un., quase o dobro do que existia.
   const linhas = candidatos.map((s) => {
     const estoqueNaOrigem = cdStockByCod.get(s.cod) ?? 0;
-    const vendasNoPeriodo = vendasByKey.get(`${s.storeId}::${s.cod}`) ?? 0;
-    const mediaVendaSemanal = vendasNoPeriodo / JANELA_GIRO_SEMANAS;
+    const key = `${s.storeId}::${s.cod}`;
+    const vendasNoPeriodo = vendasByKey.get(key) ?? 0;
+    // Dias reais de histórico disponível (nunca mais que a janela de 8 semanas, 0 quando nunca
+    // vendeu) — mesmo padrão de getVendaMediaDiariaPorCod/compras-inteligencia.ts. diasComDado=0
+    // guarda contra divisão por zero (mediaVendaSemanal cai pra 0, igual ao padrão já usado lá).
+    const primeiraVenda = primeiraVendaByKey.get(key);
+    const diasDesdePrimeiraVenda = primeiraVenda ? Math.floor((to.getTime() - primeiraVenda.getTime()) / 86_400_000) : 0;
+    const diasComDado = Math.min(diasDesdePrimeiraVenda, JANELA_GIRO_DIAS);
+    const mediaVendaSemanal = diasComDado > 0 ? (vendasNoPeriodo / diasComDado) * 7 : 0;
     // Só é "sem dado confiável pra medir demanda" quando também está zerado — item com 5
     // unidades em estoque que não vendeu em 8 semanas não é falta de estoque pra vender, é
     // falta de demanda mesmo, não deveria repor (bug introduzido na reescrita de 2026-09-16,
@@ -748,6 +772,10 @@ export async function getReplenishmentPorVendas(
       quantidadeDisponivel: s.quantidadeDisponivel,
       vendasNoPeriodo,
       mediaVendaSemanal: Math.round(mediaVendaSemanal * 10) / 10,
+      // Dias reais usados pra calcular mediaVendaSemanal — < JANELA_GIRO_DIAS sinaliza amostra
+      // parcial (produto/coleção novo, ainda sem 8 semanas de histórico). Nunca escondido: UI usa
+      // isso pra avisar em vez de deixar a média parecer uma certeza de 8 semanas completas.
+      diasComDado,
       semGiroNoPeriodo,
       necessidadeBruta,
       precisaRepor,
@@ -803,6 +831,7 @@ export async function getReplenishmentPorVendas(
         quantidadeDisponivel: l.quantidadeDisponivel,
         vendasNoPeriodo: l.vendasNoPeriodo,
         mediaVendaSemanal: l.mediaVendaSemanal,
+        diasComDado: l.diasComDado,
         semGiroNoPeriodo: l.semGiroNoPeriodo,
         falta,
         // Reavaliado contra a alocação real do pool: uma loja que entraria na conta isoladamente
