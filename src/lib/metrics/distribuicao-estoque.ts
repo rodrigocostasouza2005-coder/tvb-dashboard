@@ -1499,10 +1499,22 @@ async function montarComparacaoSemCache(filters: ComparacaoFiltro): Promise<Comp
       const vendasDias30 = vendasEfetivasCdSite(v30.get(k) ?? 0, demandaLojas(v30));
       const vendasDias60 = vendasEfetivasCdSite(v60.get(k) ?? 0, demandaLojas(v60));
       const vendasDias90 = vendasEfetivasCdSite(v90.get(k) ?? 0, demandaLojas(v90));
-      const velocidadeDiaria =
+      const velocidadeDiariaBruta =
         vendasDias30 > 0
           ? (diasComDado30 > 0 ? vendasDias30 / diasComDado30 : 0)
           : (diasComDado90 > 0 ? vendasDias90 / diasComDado90 : 0);
+      // Achado real (2026-12-08, Rodrigo: "Veludo Caramelo" tam.46 — 1 única venda real, 2 dias
+      // de histórico, virava giroDestinoDia=0,5un/dia e inflava a necessidade total pra ~14un).
+      // Mesmo padrão já corrigido em getReplenishmentPorVendas (estoque.ts) no mesmo dia: com
+      // amostra curta (dias reais de dado < MINIMO_DIAS_CONFIAVEL), nunca extrapola a venda pra
+      // além do que já foi vendido de verdade num equivalente de 1 semana.
+      const MINIMO_DIAS_CONFIAVEL_VELOCIDADE = 7;
+      const diasComDadoUsado = vendasDias30 > 0 ? diasComDado30 : diasComDado90;
+      const vendasUsadas = vendasDias30 > 0 ? vendasDias30 : vendasDias90;
+      const velocidadeDiaria =
+        diasComDadoUsado > 0 && diasComDadoUsado < MINIMO_DIAS_CONFIAVEL_VELOCIDADE
+          ? Math.min(velocidadeDiariaBruta, vendasUsadas / MINIMO_DIAS_CONFIAVEL_VELOCIDADE)
+          : velocidadeDiariaBruta;
       const coberturaDias = velocidadeDiaria > 0 ? Math.round((estoqueAtual / velocidadeDiaria) * 10) / 10 : null;
       // Mínimo vigente: StockMinimumRule (regra manual do Rodrigo, mais específica ganha —
       // matchMinimumRule) com fallback no mínimo que vem do DAPIC. Pro CD/Site, a regra pode estar

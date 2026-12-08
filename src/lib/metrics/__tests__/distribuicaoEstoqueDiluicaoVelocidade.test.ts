@@ -101,6 +101,35 @@ describe("distribuicao-estoque (camada de dados) — velocidadeDiaria não dilui
     expect(lojaA.diagnostico).toBe("cobertura_critica");
   });
 
+  // Achado real (2026-12-08, Rodrigo: "Veludo Caramelo" tam.46 — 1 única venda real, 2 dias de
+  // histórico, virava giroDestinoDia=0,5un/dia e inflava a necessidade total pra ~14un a partir
+  // de 1 venda). Mesmo padrão já corrigido em getReplenishmentPorVendas (estoque.ts) no mesmo
+  // dia, agora também aqui: amostra curta (< 7 dias) nunca extrapola a venda pra além do que já
+  // foi vendido de verdade num equivalente de 1 semana.
+  it("cod lançado há 2 dias, vendeu só 1un: velocidadeDiaria é amortecida (não extrapola 1 venda pra 0,5un/dia)", async () => {
+    const doisDiasAtras = new Date(Date.now() - 2 * 86_400_000);
+    saleGroupBy.mockReset().mockImplementation((args: { _count?: unknown; _min?: unknown }) => {
+      if (args._count) {
+        return Promise.resolve([
+          { storeId: "store-a", _count: { _all: 1 } },
+          { storeId: "store-b", _count: { _all: 1 } },
+        ]);
+      }
+      if (args._min) return Promise.resolve([{ cod: COD, _min: { saleDate: doisDiasAtras } }]);
+      return Promise.resolve([{ storeId: "store-a", cod: COD, _sum: { quantidade: 1 } }]);
+    });
+
+    const { getComparacaoCompleta } = await import("../distribuicao-estoque");
+    const { variantes } = await getComparacaoCompleta({});
+    const v = variantes.find((x) => x.cod === COD)!;
+    const lojaA = v.porLoja.find((l) => l.storeName === "Loja A")!;
+
+    // Bruto seria 1un/2dias=0,5un/dia (projetaria ~14un de necessidade numa janela de 30 dias a
+    // partir de 1 venda só). Amortecido: min(0,5; 1un/7dias) ≈ 0,143un/dia.
+    expect(lojaA.velocidadeDiaria).toBeCloseTo(1 / 7, 2);
+    expect(lojaA.velocidadeDiaria).toBeLessThan(0.5);
+  });
+
   it("cod com histórico ANTIGO (>30 dias): velocidade continua idêntica a antes (divide por 30, sem mudança de comportamento)", async () => {
     const cemDiasAtras = new Date(Date.now() - 100 * 86_400_000);
     saleGroupBy.mockReset().mockImplementation((args: { _count?: unknown; _min?: unknown }) => {
