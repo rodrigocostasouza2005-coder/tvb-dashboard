@@ -691,7 +691,7 @@ export async function getReplenishmentPorVendas(
   // Seller/Drop): divide pelo nº real de dias desde a 1ª venda, nunca pelos 56 dias cheios quando
   // o histórico é mais curto. Primeira venda SEM filtro de data (histórico completo, não só a
   // janela) — é o único jeito de saber se a janela real é menor que 56 dias.
-  const [saleAgg, primeiraVendaAgg] = await Promise.all([
+  const [saleAgg, primeiraVendaAgg, snapshotsDiarios] = await Promise.all([
     prisma.sale.groupBy({
       by: ["storeId", "cod"],
       where: { status: { not: "Cancelada" }, storeId: { in: storeIds }, cod: { in: cods }, saleDate: { gte: from, lte: to } },
@@ -702,9 +702,32 @@ export async function getReplenishmentPorVendas(
       where: { status: { not: "Cancelada" }, storeId: { in: storeIds }, cod: { in: cods } },
       _min: { saleDate: true },
     }),
+    // Achado real em auditoria (2026-12-08, Rodrigo: "Classic ... Grafite" zerada no Leblon
+    // pedindo só 1 mesmo tendo voltado a vender bem nos últimos 6 dias) — ver uso de
+    // ultimaZeradaByKey abaixo.
+    prisma.stockSnapshotDiario.findMany({
+      where: { storeId: { in: storeIds }, cod: { in: cods }, data: { gte: from } },
+      select: { storeId: true, cod: true, data: true, quantidadeDisponivel: true },
+    }),
   ]);
   const vendasByKey = new Map(saleAgg.map((s) => [`${s.storeId}::${s.cod}`, s._sum.quantidade ?? 0]));
   const primeiraVendaByKey = new Map(primeiraVendaAgg.map((p) => [`${p.storeId}::${p.cod}`, p._min.saleDate]));
+
+  // diasDesdePrimeiraVenda (abaixo) conta "dias desde a 1ª venda", mas não sabe se a loja teve
+  // ESTOQUE DISPONÍVEL pra vender durante esse tempo todo — um produto que ficou zerado boa parte
+  // da janela e voltou a ter estoque há poucos dias (ex: 6) tinha a venda REAL recente diluída
+  // pelos dias inteiros da janela (incluindo os dias zerados), subestimando a velocidade real em
+  // várias vezes. Usa o histórico diário real (StockSnapshotDiario, desde 2026-11-23) pra achar o
+  // dia mais recente em que a posição ficou zerada DENTRO da janela — a venda só pode refletir
+  // ritmo de venda a partir de quando a loja voltou a ter o que vender. Loja/cod sem nenhum dia
+  // zerado no histórico disponível não é afetada (mantém o cálculo de sempre).
+  const ultimaZeradaByKey = new Map<string, Date>();
+  for (const s of snapshotsDiarios) {
+    if (s.quantidadeDisponivel > 0) continue;
+    const key = `${s.storeId}::${s.cod}`;
+    const atual = ultimaZeradaByKey.get(key);
+    if (!atual || s.data > atual) ultimaZeradaByKey.set(key, s.data);
+  }
 
   // Necessidade bruta por linha, SEM AINDA aplicar o teto do CD — o teto agora é compartilhado
   // entre todas as lojas que pedem o mesmo cod na mesma rodada (ver pool mais abaixo), em vez de
@@ -721,8 +744,24 @@ export async function getReplenishmentPorVendas(
     // guarda contra divisão por zero (mediaVendaSemanal cai pra 0, igual ao padrão já usado lá).
     const primeiraVenda = primeiraVendaByKey.get(key);
     const diasDesdePrimeiraVenda = primeiraVenda ? Math.floor((to.getTime() - primeiraVenda.getTime()) / 86_400_000) : 0;
-    const diasComDado = Math.min(diasDesdePrimeiraVenda, JANELA_GIRO_DIAS);
-    const mediaVendaSemanal = diasComDado > 0 ? (vendasNoPeriodo / diasComDado) * 7 : 0;
+    const ultimaZerada = ultimaZeradaByKey.get(key);
+    const diasDesdeUltimaZerada = ultimaZerada ? Math.floor((to.getTime() - ultimaZerada.getTime()) / 86_400_000) : null;
+    const diasComDado = Math.min(
+      diasDesdePrimeiraVenda,
+      diasDesdeUltimaZerada ?? Infinity,
+      JANELA_GIRO_DIAS
+    );
+    const mediaVendaSemanalBruta = diasComDado > 0 ? (vendasNoPeriodo / diasComDado) * 7 : 0;
+    // Achado real (2026-12-08, Rodrigo: "Legend Mar" tam.40 lançado há 3 dias, vendeu 6un e a
+    // sugestão extrapolava pra "14/semana" sem nenhuma base real pra isso) — com amostra curta
+    // (< MINIMO_DIAS_CONFIAVEL dias), nunca extrapola a venda pra além do que JÁ foi vendido de
+    // verdade. Uma alocação nova vendendo rápido não é prova de ritmo semanal sustentado; só
+    // passa a confiar na extrapolação linear depois de ter dias suficientes de dado real.
+    const MINIMO_DIAS_CONFIAVEL = 7;
+    const mediaVendaSemanal =
+      diasComDado > 0 && diasComDado < MINIMO_DIAS_CONFIAVEL
+        ? Math.min(mediaVendaSemanalBruta, vendasNoPeriodo)
+        : mediaVendaSemanalBruta;
     // Só é "sem dado confiável pra medir demanda" quando também está zerado — item com 5
     // unidades em estoque que não vendeu em 8 semanas não é falta de estoque pra vender, é
     // falta de demanda mesmo, não deveria repor (bug introduzido na reescrita de 2026-09-16,

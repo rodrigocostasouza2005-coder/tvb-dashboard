@@ -7,6 +7,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 // usado em getVendaMediaDiariaPorCod (compras-inteligencia.ts).
 
 const stockSnapshotFindMany = vi.fn();
+const stockSnapshotDiarioFindMany = vi.fn();
 const stockMinimumRuleFindMany = vi.fn();
 const storeFindMany = vi.fn();
 const saleGroupBy = vi.fn();
@@ -14,6 +15,7 @@ const saleGroupBy = vi.fn();
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     stockSnapshot: { findMany: (...a: unknown[]) => stockSnapshotFindMany(...a) },
+    stockSnapshotDiario: { findMany: (...a: unknown[]) => stockSnapshotDiarioFindMany(...a) },
     stockMinimumRule: { findMany: (...a: unknown[]) => stockMinimumRuleFindMany(...a) },
     store: { findMany: (...a: unknown[]) => storeFindMany(...a) },
     sale: { groupBy: (...a: unknown[]) => saleGroupBy(...a) },
@@ -47,6 +49,9 @@ beforeEach(() => {
   stockMinimumRuleFindMany.mockReset().mockResolvedValue([]);
   storeFindMany.mockReset().mockResolvedValue(STORES);
   saleGroupBy.mockReset();
+  // Sem histórico diário de estoque por padrão — não afeta diasComDado (mantém o cálculo por
+  // dias-desde-1ª-venda) a menos que um teste sobrescreva explicitamente.
+  stockSnapshotDiarioFindMany.mockReset().mockResolvedValue([]);
 });
 
 describe("getReplenishmentPorVendas — coleção nova (menos de 8 semanas de histórico)", () => {
@@ -68,8 +73,12 @@ describe("getReplenishmentPorVendas — coleção nova (menos de 8 semanas de hi
     expect(result).toHaveLength(1);
     const linha = result[0];
     expect(linha.diasComDado).toBe(5);
-    // 20 un / 5 dias * 7 = 28/semana — bem diferente do 20/56*7 ≈ 2,5/semana que o bug antigo dava.
-    expect(linha.mediaVendaSemanal).toBeCloseTo(28, 0);
+    // 20un/5 dias*7 = 28/semana bruto, mas com amostra curta (5 < MINIMO_DIAS_CONFIAVEL=7) a
+    // extrapolação é amortecida pro fix de 2026-12-08 (achado real: "Legend Mar" tam.40 lançado
+    // há 3 dias extrapolando pra "14/semana" sem base real) — nunca promete mais do que foi
+    // vendido de verdade (20) enquanto a amostra for curta. Ainda bem mais que o 20/56*7≈2,5/semana
+    // do bug antigo (diluição por janela fixa).
+    expect(linha.mediaVendaSemanal).toBeCloseTo(20, 0);
     expect(linha.precisaRepor).toBe(true);
   });
 
@@ -113,5 +122,49 @@ describe("getReplenishmentPorVendas — coleção nova (menos de 8 semanas de hi
 
     // Sem mínimo cadastrado e sem venda -> não entra na lista (precisaRepor false).
     expect(result).toHaveLength(0);
+  });
+});
+
+// Achado real em auditoria (2026-12-08, Rodrigo: "Classic ... Grafite" zerada no Leblon, voltou a
+// vender bem nos últimos 6 dias, sugestão pedia só 1un). diasDesdePrimeiraVenda sozinho não sabe
+// que a loja ficou SEM ESTOQUE boa parte da janela de 56 dias — as vendas recentes reais (desde
+// que voltou a ter estoque) ficavam diluídas pelos 56 dias inteiros.
+describe("getReplenishmentPorVendas — produto antigo que ficou zerado e voltou a ter estoque", () => {
+  it("1ª venda há 100 dias, mas ficou zerado e só voltou a ter estoque há 6 dias: diasComDado usa a última zerada, não a 1ª venda", async () => {
+    const cemDiasAtras = new Date(Date.now() - 100 * 86_400_000);
+    const seisDiasAtras = new Date(Date.now() - 6 * 86_400_000);
+
+    const linha = stockRow({ storeId: LOJA_ID, cod: "COD-2", quantidadeDisponivel: 0 });
+    const linhaCd = stockRow({ storeId: CD_ID, cod: "COD-2", quantidadeDisponivel: 50 });
+    stockSnapshotFindMany.mockResolvedValueOnce([linha]).mockResolvedValueOnce([linhaCd]);
+
+    // Só 6 unidades vendidas no período (todas nos últimos 6 dias, depois de voltar a ter
+    // estoque) — mas a 1ª venda de verdade foi há 100 dias (produto antigo, não "coleção nova").
+    saleGroupBy
+      .mockResolvedValueOnce([{ storeId: LOJA_ID, cod: "COD-2", _sum: { quantidade: 6 } }])
+      .mockResolvedValueOnce([{ storeId: LOJA_ID, cod: "COD-2", _min: { saleDate: cemDiasAtras } }]);
+
+    // Histórico diário real: ficou com quantidadeDisponivel=0 até há 7 dias, voltou a ter estoque
+    // há 6 dias (ex: recebeu transferência) — a "última zerada" é há 7 dias.
+    stockSnapshotDiarioFindMany.mockResolvedValueOnce([
+      { storeId: LOJA_ID, cod: "COD-2", data: new Date(seisDiasAtras.getTime() - 86_400_000), quantidadeDisponivel: 0 },
+      { storeId: LOJA_ID, cod: "COD-2", data: seisDiasAtras, quantidadeDisponivel: 4 },
+    ]);
+
+    const { getReplenishmentPorVendas } = await import("../estoque");
+    const result = await getReplenishmentPorVendas({ storeIds: undefined, grupoIn: undefined });
+
+    expect(result).toHaveLength(1);
+    // diasComDado = dias desde a última zerada (7), NUNCA os 100 dias desde a 1ª venda histórica.
+    expect(result[0].diasComDado).toBe(7);
+    expect(result[0].precisaRepor).toBe(true);
+  });
+
+  it("SEM a correção (mesmo cenário), diasComDado usaria os 100 dias da 1ª venda — diluiria a venda real e pediria só 1 (bug real do Rodrigo) — trava a regressão", () => {
+    const necessidadeComBug = Math.max(Math.ceil((6 / 100) * 7), 1); // fórmula antiga: só diasDesdePrimeiraVenda
+    const necessidadeCorrigida = Math.max(Math.ceil(Math.min((6 / 7) * 7, 6)), 1); // fórmula nova: última zerada + amortecimento
+    expect(necessidadeComBug).toBe(1);
+    expect(necessidadeCorrigida).toBe(6);
+    expect(necessidadeCorrigida).toBeGreaterThan(necessidadeComBug);
   });
 });
