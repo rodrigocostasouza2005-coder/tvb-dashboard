@@ -1,0 +1,28 @@
+name: Diagnóstico temporário somente-leitura (3 casos reais de recomendação de movimentação)
+
+# Temporário — investiga 3 casos reais reportados pelo Rodrigo (2026-12-08) de recomendação de
+# reposição/transferência que ele considera ERRADA: "Classic ... Grafite" (Leblon zerada, pedindo
+# só 1), "Legend Mar" tam. 40 (mandar 14) e "Ultra Light SS Midnight SS" tam. 40 (mandar 11).
+# Execução exclusivamente manual, somente leitura, DATABASE_URL de produção via secret. Remover
+# depois de usado.
+on:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  diagnostico:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - name: Rodar diagnóstico (somente leitura)
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: npx tsx scripts/_tmp-diagnostico-recomendacoes-movimentacao.ts
