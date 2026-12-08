@@ -1,0 +1,26 @@
+name: Diagnóstico temporário somente-leitura (status real do SyncLog)
+
+# Temporário — investiga alerta real recebido pelo Telegram (2026-12-08): "Dashboard TVB há 10h
+# sem sincronização bem-sucedida". Execução exclusivamente manual, somente leitura, DATABASE_URL
+# de produção via secret. Remover depois de usado.
+on:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  diagnostico:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - name: Rodar diagnóstico (somente leitura)
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: npx tsx scripts/_tmp-check-sync-status.ts
