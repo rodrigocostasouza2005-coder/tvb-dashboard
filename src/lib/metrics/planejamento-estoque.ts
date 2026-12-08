@@ -152,7 +152,14 @@ export async function getProdutosPlanejamento(filtro: ComparacaoFiltro = {}): Pr
     const primeira = primeiraVendaByProduto.get(acc.produto) ?? null;
     const diasHistoricoDisponivel = primeira ? Math.floor((agora().getTime() - primeira.getTime()) / 86_400_000) : 0;
     const confiavel = diasHistoricoDisponivel >= MIN_DIAS_HISTORICO_CONFIAVEL;
-    const velocidadeDiaria = confiavel && vendasDias90 > 0 ? vendasDias90 / 90 : 0;
+    // Correção 2026-12-08 (pedido real do Rodrigo, mesmo achado de getReplenishmentPorVendas em
+    // estoque.ts): produto com MENOS de 90 dias de histórico (mas já confiável, >=14 dias) tinha
+    // vendasDias90 — que já é o total real vendido nesse histórico mais curto, não um valor
+    // incompleto — dividido pelos 90 dias CHEIOS, diluindo a velocidade real (ex: produto lançado
+    // há 20 dias vendendo 60un mostrava "0,67/dia" em vez de "3/dia"). Divide pelo nº real de dias
+    // de histórico (nunca mais que 90), nunca pelos 90 dias fixos quando o produto é mais novo.
+    const diasComDado90 = Math.min(diasHistoricoDisponivel, 90);
+    const velocidadeDiaria = confiavel && vendasDias90 > 0 ? vendasDias90 / diasComDado90 : 0;
     const coberturaDias = velocidadeDiaria > 0 ? Math.round((acc.estoqueTotal / velocidadeDiaria) * 10) / 10 : null;
     // Correção "estoque_parado" vs. "lancamento_recente" (achado da auditoria de Fase 1, §3.1):
     // só é "recém-lançado" quando o produto NUNCA vendeu (primeira===null) E a produção mais
@@ -323,9 +330,21 @@ export async function getProdutoPlanejamentoDetalhe(
     agora: to,
   });
 
+  // Correção 2026-12-08 (mesmo achado de getProdutosPlanejamento acima/getReplenishmentPorVendas
+  // em estoque.ts): sem isso, vendasDias90 era sempre dividido pelos 90 dias cheios, mesmo com só
+  // alguns dias reais de histórico — diluindo a velocidade real pra produto recém-lançado. Mesmo
+  // limiar de confiabilidade (MIN_DIAS_HISTORICO_CONFIAVEL) do agregado: sem ele, um produto com
+  // só 1-2 dias de dado passaria a extrapolar agressivo (ruído de amostra mínima), o oposto do
+  // problema — por isso o gate, não só o divisor.
+  const diasHistoricoProduto = primeiraVendaProduto._min.saleDate
+    ? Math.floor((to.getTime() - primeiraVendaProduto._min.saleDate.getTime()) / 86_400_000)
+    : 0;
+  const confiavelVelocidade = diasHistoricoProduto >= MIN_DIAS_HISTORICO_CONFIAVEL;
+  const diasComDado90Detalhe = Math.min(diasHistoricoProduto, 90);
+
   const porLoja: LojaDetalhe[] = [...porLojaMap.values()]
     .map((l) => {
-      const velocidadeDiaria = l.vendasDias90 > 0 ? l.vendasDias90 / 90 : 0;
+      const velocidadeDiaria = confiavelVelocidade && l.vendasDias90 > 0 ? l.vendasDias90 / diasComDado90Detalhe : 0;
       const coberturaDias = velocidadeDiaria > 0 ? Math.round((l.estoqueAtual / velocidadeDiaria) * 10) / 10 : null;
       const diagnostico = diagnosticarVariante(
         { estoqueAtual: l.estoqueAtual, vendasDias30: l.vendasDias30, vendasDias90: l.vendasDias90, velocidadeDiaria, coberturaDias },

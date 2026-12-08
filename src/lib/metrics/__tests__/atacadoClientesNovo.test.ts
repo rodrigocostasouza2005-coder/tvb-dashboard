@@ -59,6 +59,28 @@ describe("getAtacadoClientes — contagem de pedidos e classificação de novo",
     expect(result.rows[0].receita).toBe(600);
   });
 
+  // Bug corrigido 2026-12-07 (achado da auditoria "evolução completa"): o "by" do groupBy não
+  // tinha storeId — dapicVendaId só é único JUNTO com storeId, então 2 pedidos reais em lojas
+  // diferentes (CD vs ATACADO) com o mesmo número de dapicVendaId colapsavam numa linha só do
+  // Postgres (agregando os _sum das duas), subcontando "pedidos" em 1. Com storeId no "by", o
+  // Postgres devolve 2 linhas distintas — este teste representa isso.
+  it("mesmo dapicVendaId em lojas diferentes (CD vs ATACADO) conta como 2 pedidos, não 1", async () => {
+    saleGroupBy
+      .mockResolvedValueOnce([
+        { clienteNome: "NEWCARVA MARKETING E ENTRETENIMENTOS LTDA", cidade: "Touros", estado: "RN", storeId: "store-cd", dapicVendaId: 5630, _sum: { quantidade: 2, valorTotalLiquido: 200 }, _max: { saleDate: FROM }, _min: { saleDate: FROM } },
+        { clienteNome: "NEWCARVA MARKETING E ENTRETENIMENTOS LTDA", cidade: "Touros", estado: "RN", storeId: "store-atacado", dapicVendaId: 5630, _sum: { quantidade: 3, valorTotalLiquido: 300 }, _max: { saleDate: TO }, _min: { saleDate: TO } },
+      ])
+      .mockResolvedValueOnce([]);
+
+    const { getAtacadoClientes } = await import("../atacado");
+    const result = await getAtacadoClientes(baseFilters);
+
+    expect(result.rows).toHaveLength(1);
+    expect(result.rows[0].pedidos).toBe(2);
+    expect(result.rows[0].unidades).toBe(5);
+    expect(result.rows[0].receita).toBe(500);
+  });
+
   it("2 pedidos distintos do mesmo cliente contam 2, não 1", async () => {
     saleGroupBy
       .mockResolvedValueOnce([

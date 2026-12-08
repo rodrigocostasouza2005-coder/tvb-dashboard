@@ -60,4 +60,21 @@ describe("getTopParaIncentivar — exclui venda cancelada do cálculo de 'vendid
 
     expect(result).toEqual([{ produto: "Camiseta Vendida", estoque: 50, vendido: 20, diferenca: 30 }]);
   });
+
+  // Correção 2026-12-07 (achado da auditoria "evolução completa"): marcas/tabelasPreco não
+  // chegavam na query de Sale — conta real com allowedTabelasPreco restrito (ex:
+  // gestao@tvbshorts.com) via Resumo do Dia misturava tabela de preço que não deveria ver.
+  it("marcas e tabelasPreco chegam no where de Sale via saleWhere (com OR-com-null)", async () => {
+    stockSnapshotGroupBy.mockResolvedValueOnce([]);
+    saleGroupBy.mockResolvedValueOnce([]);
+
+    const { getTopParaIncentivar } = await import("../vendas");
+    await getTopParaIncentivar(30, 10, undefined, undefined, ["TVBSHORTS"], ["Tabela varejo"]);
+
+    const { where } = saleGroupBy.mock.calls[0][0] as { where: { AND: Record<string, unknown>[] } };
+    const condMarca = where.AND.find((c) => JSON.stringify(c).includes("marca"));
+    const condTabela = where.AND.find((c) => JSON.stringify(c).includes("tabelaPreco"));
+    expect(condMarca).toEqual({ OR: [{ marca: { in: ["TVBSHORTS"] } }, { marca: null }] });
+    expect(condTabela).toEqual({ OR: [{ tabelaPreco: { in: ["Tabela varejo"] } }, { tabelaPreco: null }] });
+  });
 });

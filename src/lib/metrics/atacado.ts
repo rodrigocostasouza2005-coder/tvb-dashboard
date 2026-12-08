@@ -166,7 +166,11 @@ export async function getAtacadoVendas(filters: DashboardFilters) {
   };
 
   const [agg, byMonthRaw, topGrupos] = await Promise.all([
-    prisma.sale.aggregate({ where, _sum: { quantidade: true, valorTotalLiquido: true }, _count: { dapicVendaId: true } }),
+    // _count: { dapicVendaId: true } removido (achado 2026-12-07, varredura sistemática): nunca
+    // era lido — "pedidos" de verdade vem da query distinct storeId+dapicVendaId abaixo, não daqui
+    // (contar dapicVendaId sozinho, sem storeId, inflaria/subcontaria pedidos nessa aba de Atacado,
+    // mesmo bug já corrigido em getAtacadoCidades/getAtacadoClientes nesta sessão).
+    prisma.sale.aggregate({ where, _sum: { quantidade: true, valorTotalLiquido: true } }),
     // Por mês, não por dia — e ignora filters.from/to de propósito (pedido do Rodrigo em
     // 2026-09-25, mesmo padrão das outras seções mensais do Radar, ex: "Vendas mensais por
     // família"): a evolução de receita não deve sumir/ficar ilegível quando o filtro de data é
@@ -184,7 +188,11 @@ export async function getAtacadoVendas(filters: DashboardFilters) {
         AND "storeId" = ANY(${storeIds})
         AND ("tabelaPreco" = 'Tabela atacado' OR ("tabelaPreco" IS NULL AND "clienteNome" = ANY(${b2bClientes})))
         ${filters.grupoIn ? Prisma.sql`AND "grupo" = ANY(${filters.grupoIn})` : Prisma.empty}
-        ${filters.marcas !== undefined ? Prisma.sql`AND "marca" = ANY(${filters.marcas})` : Prisma.empty}
+        -- Correção 2026-12-07 (achado da auditoria "evolução completa"): marca estrita aqui, sem o
+        -- OR null que saleWhere()/a condição de tabelaPreco na linha abaixo já respeitam —
+        -- null é "marca ainda não inferida", nunca "marca proibida" (mesma regra central de
+        -- core.ts, achado de 2026-11-14).
+        ${filters.marcas !== undefined ? Prisma.sql`AND ("marca" = ANY(${filters.marcas}) OR "marca" IS NULL)` : Prisma.empty}
         ${filters.tabelasPreco !== undefined ? Prisma.sql`AND ("tabelaPreco" = ANY(${filters.tabelasPreco}) OR "tabelaPreco" IS NULL)` : Prisma.empty}
       GROUP BY month ORDER BY month ASC
     `,
@@ -197,7 +205,15 @@ export async function getAtacadoVendas(filters: DashboardFilters) {
     }),
   ]);
 
-  const pedidos = await prisma.sale.findMany({ where, select: { dapicVendaId: true }, distinct: ["dapicVendaId"] }).then(r => r.length);
+  // distinct por storeId+dapicVendaId, não só dapicVendaId: esse campo só é único JUNTO com
+  // storeId (@@unique([storeId, dapicVendaId, itemIndex]) em Sale) — Atacado soma 2 lojas
+  // (CD+ATACADO, ver getSiteAtacadoStoreIds), e um mesmo número de dapicVendaId pode calhar de
+  // existir nas duas (confirmado real entre Sale/Return no canal cd-atacado, Etapa 8 2026-12-02).
+  // Sem storeId no distinct, 2 pedidos diferentes colapsavam em 1, subcontando "Pedidos" e
+  // inflando o Ticket Médio.
+  const pedidos = await prisma.sale
+    .findMany({ where, select: { storeId: true, dapicVendaId: true }, distinct: ["storeId", "dapicVendaId"] })
+    .then(r => r.length);
 
   const receita = agg._sum.valorTotalLiquido ?? 0;
   const unidades = agg._sum.quantidade ?? 0;
@@ -223,21 +239,30 @@ export async function getAtacadoCidades(filters: DashboardFilters) {
     AND: [await canalWhere("b2b")],
   };
 
+  // Mesmo fix de getAtacadoClientes (storeId+dapicVendaId no "by", não _count:{dapicVendaId} sem
+  // storeId): dapicVendaId só é único JUNTO com storeId (@@unique([storeId, dapicVendaId,
+  // itemIndex]) em Sale) — Atacado soma 2 lojas (CD+ATACADO), e um mesmo número de dapicVendaId
+  // pode existir nas duas. _count:{dapicVendaId} contava toda LINHA/item como 1 pedido e ainda
+  // colidia pedidos de lojas diferentes com o mesmo número — incluindo storeId+dapicVendaId no
+  // "by" faz o Postgres colapsar por pedido de verdade ANTES de agregar por cidade/estado.
   const rows = await prisma.sale.groupBy({
-    by: ["cidade", "estado"],
+    by: ["cidade", "estado", "storeId", "dapicVendaId"],
     where,
     _sum: { quantidade: true, valorTotalLiquido: true },
-    _count: { dapicVendaId: true },
-    orderBy: { _sum: { valorTotalLiquido: "desc" } },
   });
 
-  const mapped = rows.map(r => ({
-    cidade: r.cidade ?? "—",
-    estado: r.estado ?? "—",
-    unidades: r._sum.quantidade ?? 0,
-    receita: r._sum.valorTotalLiquido ?? 0,
-    pedidos: r._count.dapicVendaId,
-  }));
+  const porCidadeEstado = new Map<string, { cidade: string; estado: string; unidades: number; receita: number; pedidos: number }>();
+  for (const r of rows) {
+    const cidade = r.cidade ?? "—";
+    const estado = r.estado ?? "—";
+    const key = `${cidade}::${estado}`;
+    const acc = porCidadeEstado.get(key) ?? { cidade, estado, unidades: 0, receita: 0, pedidos: 0 };
+    acc.unidades += r._sum.quantidade ?? 0;
+    acc.receita += r._sum.valorTotalLiquido ?? 0;
+    acc.pedidos += 1;
+    porCidadeEstado.set(key, acc);
+  }
+  const mapped = [...porCidadeEstado.values()].sort((a, b) => b.receita - a.receita);
 
   return {
     rows: mapped,
@@ -266,12 +291,18 @@ export async function getAtacadoClientes(filters: DashboardFilters) {
   };
 
   const [porPedido, primeiraVendaGeral] = await Promise.all([
-    // Grão de PEDIDO (inclui dapicVendaId no group) — "pedidos" tem que contar pedidos distintos,
-    // não linhas/itens. Corrigido em 2026-10-13: _count:{dapicVendaId:true} do groupBy anterior
-    // (by: clienteNome+cidade+estado) contava toda LINHA com dapicVendaId não-nulo, não o número
-    // de pedidos distintos — um pedido com 5 itens aparecia como "5 pedidos" na coluna da tela.
+    // Grão de PEDIDO (inclui storeId+dapicVendaId no group) — "pedidos" tem que contar pedidos
+    // distintos, não linhas/itens. Corrigido em 2026-10-13: _count:{dapicVendaId:true} do groupBy
+    // anterior (by: clienteNome+cidade+estado) contava toda LINHA com dapicVendaId não-nulo, não
+    // o número de pedidos distintos — um pedido com 5 itens aparecia como "5 pedidos" na coluna
+    // da tela. Correção 2026-12-07 (achado da auditoria "evolução completa"): dapicVendaId só é
+    // único JUNTO com storeId (@@unique([storeId, dapicVendaId, itemIndex]) em Sale) — Atacado
+    // soma 2 lojas (CD+ATACADO), e sem storeId no "by" 2 pedidos reais em lojas diferentes com o
+    // mesmo número de dapicVendaId colapsavam em 1 só. Validado contra o dev: 2 colisões reais
+    // (DEZESSEIS POR NOVE PRODUCOES CINEMATOGRAFICAS LTDA, NEWCARVA MARKETING E ENTRETENIMENTOS
+    // LTDA), mesmas 2 empresas já achadas na colisão de chave de follow-up nesta sessão.
     prisma.sale.groupBy({
-      by: ["clienteNome", "cidade", "estado", "dapicVendaId"],
+      by: ["clienteNome", "cidade", "estado", "storeId", "dapicVendaId"],
       where,
       _sum: { quantidade: true, valorTotalLiquido: true },
       _max: { saleDate: true },
@@ -422,14 +453,22 @@ export async function getAtacadoClienteEvolucao(
   const variantes = variantRows.map((r) => r.nome);
 
   const rangeFilters: DashboardFilters = { ...filters, from: fromAnterior, to: toAtual };
+  // Correção 2026-12-07 (achado da auditoria "evolução completa"): faltava canalWhere("b2b") —
+  // sem isso, essa função pegava TODA venda do cliente nas lojas CD/ATACADO, inclusive linhas com
+  // tabelaPreco="Tabela varejo" explícito, que canalWhere("b2b") corretamente exclui (regra
+  // central de core.ts: só "Tabela atacado" OU null conta como B2B por cliente; "Tabela varejo"
+  // explícito nunca conta). Validado contra o dev: 14 linhas reais, R$ 2.780,39, de 4 clientes
+  // diferentes misturadas nessa métrica de atacado antes do fix.
+  const b2bWhere = await canalWhere("b2b");
   const where: Prisma.SaleWhereInput = {
     ...saleWhere(rangeFilters),
     storeId: { in: siteAtacadoIds },
     clienteNome: { in: variantes },
+    AND: [b2bWhere],
   };
   const sales = await prisma.sale.findMany({
     where,
-    select: { saleDate: true, dapicVendaId: true, grupo: true, produto: true, quantidade: true, valorTotalLiquido: true },
+    select: { saleDate: true, storeId: true, dapicVendaId: true, grupo: true, produto: true, quantidade: true, valorTotalLiquido: true },
   });
   if (sales.length === 0) return null;
 
@@ -446,7 +485,9 @@ export async function getAtacadoClienteEvolucao(
     const dStr = todayBrasiliaStr(s.saleDate);
     const ano = dStr.slice(0, 4);
     const mes = Number(dStr.slice(5, 7));
-    const pedidoKey = String(s.dapicVendaId);
+    // storeId+dapicVendaId, não só dapicVendaId — mesmo risco de colisão do resto do atacado.ts
+    // (dapicVendaId só é único JUNTO com storeId; CD e ATACADO são lojas distintas aqui).
+    const pedidoKey = `${s.storeId}::${s.dapicVendaId}`;
     const noAno = ano === String(anoAtual);
     const noAnoAnterior = ano === String(anoAnterior);
 

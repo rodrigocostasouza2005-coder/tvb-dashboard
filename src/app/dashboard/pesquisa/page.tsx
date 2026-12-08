@@ -59,13 +59,29 @@ export default async function PesquisaPage({
     getDistinctColecoes(),
     produtoSelecionado
       ? getDailySalesByProduto(
-          { storeIds: filters.storeIds, marcas: filters.marcas, tabelasPreco: filters.tabelasPreco, grupoIn, from: dataInicioRange, to: dataFimRange },
+          {
+            storeIds: filters.storeIds,
+            marcas: filters.marcas,
+            tabelasPreco: filters.tabelasPreco,
+            colecaoIn: filters.colecaoIn,
+            grupoIn,
+            from: dataInicioRange,
+            to: dataFimRange,
+          },
           produtoSelecionado
         )
       : Promise.resolve([]),
     produtoSelecionado
       ? getDailySalesByProdutoPorLoja(
-          { storeIds: filters.storeIds, marcas: filters.marcas, tabelasPreco: filters.tabelasPreco, grupoIn, from: dataInicioRange, to: dataFimRange },
+          {
+            storeIds: filters.storeIds,
+            marcas: filters.marcas,
+            tabelasPreco: filters.tabelasPreco,
+            colecaoIn: filters.colecaoIn,
+            grupoIn,
+            from: dataInicioRange,
+            to: dataFimRange,
+          },
           produtoSelecionado
         )
       : Promise.resolve({ data: [], series: [] }),

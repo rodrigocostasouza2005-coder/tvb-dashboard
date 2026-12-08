@@ -274,8 +274,12 @@ async function getProductionByDimension(
   filters: Pick<DashboardFilters, "marcas" | "grupoIn">,
   dimension: Dimension
 ) {
+  // Correção 2026-12-07 (varredura sistemática pelo padrão descoberto na auditoria "evolução
+  // completa"): marca estrita, sem o OR-com-null que saleWhere() exige (null = dado ainda não
+  // inferido, nunca "marca proibida"). Marca=null é 0% hoje em ProductionOrder (sem impacto
+  // confirmado), mas consistente com a regra central.
   const where: Prisma.ProductionOrderWhereInput = {
-    ...(filters.marcas !== undefined ? { marca: { in: filters.marcas } } : {}),
+    ...(filters.marcas !== undefined ? { OR: [{ marca: { in: filters.marcas } }, { marca: null }] } : {}),
     ...(filters.grupoIn ? { grupo: { in: filters.grupoIn } } : {}),
   };
   const by = dimension === "grupo" ? "grupo" : dimension === "produto" ? "produto" : dimension === "tamanho" ? "tamanho" : "colecao";
@@ -675,15 +679,32 @@ export async function getReplenishmentPorVendas(
   // Janela de giro = últimas 8 semanas (56 dias) corridas até agora — não usa o filtro de Data da
   // tela (esse modo não expõe mais esse filtro).
   const JANELA_GIRO_SEMANAS = 8;
+  const JANELA_GIRO_DIAS = JANELA_GIRO_SEMANAS * 7;
   const to = new Date();
-  const from = new Date(to.getTime() - JANELA_GIRO_SEMANAS * 7 * 86400000);
+  const from = new Date(to.getTime() - JANELA_GIRO_DIAS * 86400000);
 
-  const saleAgg = await prisma.sale.groupBy({
-    by: ["storeId", "cod"],
-    where: { status: { not: "Cancelada" }, storeId: { in: storeIds }, cod: { in: cods }, saleDate: { gte: from, lte: to } },
-    _sum: { quantidade: true },
-  });
+  // Correção real (2026-12-08, pedido do Rodrigo): coleção/produto que só começou a vender há
+  // poucos dias (ex: 5 dias) tinha a venda real dividida pelas 8 semanas CHEIAS mesmo sem ter 56
+  // dias de histórico — diluindo a velocidade real (ex: 20un em 5 dias virava "2,5un/semana" em
+  // vez de "28un/semana") e deixando de sinalizar reposição que era real. Mesma classe de
+  // correção já aplicada em getVendaMediaDiariaPorCod (compras-inteligencia.ts, usada por Best
+  // Seller/Drop): divide pelo nº real de dias desde a 1ª venda, nunca pelos 56 dias cheios quando
+  // o histórico é mais curto. Primeira venda SEM filtro de data (histórico completo, não só a
+  // janela) — é o único jeito de saber se a janela real é menor que 56 dias.
+  const [saleAgg, primeiraVendaAgg] = await Promise.all([
+    prisma.sale.groupBy({
+      by: ["storeId", "cod"],
+      where: { status: { not: "Cancelada" }, storeId: { in: storeIds }, cod: { in: cods }, saleDate: { gte: from, lte: to } },
+      _sum: { quantidade: true },
+    }),
+    prisma.sale.groupBy({
+      by: ["storeId", "cod"],
+      where: { status: { not: "Cancelada" }, storeId: { in: storeIds }, cod: { in: cods } },
+      _min: { saleDate: true },
+    }),
+  ]);
   const vendasByKey = new Map(saleAgg.map((s) => [`${s.storeId}::${s.cod}`, s._sum.quantidade ?? 0]));
+  const primeiraVendaByKey = new Map(primeiraVendaAgg.map((p) => [`${p.storeId}::${p.cod}`, p._min.saleDate]));
 
   // Necessidade bruta por linha, SEM AINDA aplicar o teto do CD — o teto agora é compartilhado
   // entre todas as lojas que pedem o mesmo cod na mesma rodada (ver pool mais abaixo), em vez de
@@ -693,8 +714,15 @@ export async function getReplenishmentPorVendas(
   // função recomendava Barra=4 + Leblon=4 + Rio Sul=4 = 12un., quase o dobro do que existia.
   const linhas = candidatos.map((s) => {
     const estoqueNaOrigem = cdStockByCod.get(s.cod) ?? 0;
-    const vendasNoPeriodo = vendasByKey.get(`${s.storeId}::${s.cod}`) ?? 0;
-    const mediaVendaSemanal = vendasNoPeriodo / JANELA_GIRO_SEMANAS;
+    const key = `${s.storeId}::${s.cod}`;
+    const vendasNoPeriodo = vendasByKey.get(key) ?? 0;
+    // Dias reais de histórico disponível (nunca mais que a janela de 8 semanas, 0 quando nunca
+    // vendeu) — mesmo padrão de getVendaMediaDiariaPorCod/compras-inteligencia.ts. diasComDado=0
+    // guarda contra divisão por zero (mediaVendaSemanal cai pra 0, igual ao padrão já usado lá).
+    const primeiraVenda = primeiraVendaByKey.get(key);
+    const diasDesdePrimeiraVenda = primeiraVenda ? Math.floor((to.getTime() - primeiraVenda.getTime()) / 86_400_000) : 0;
+    const diasComDado = Math.min(diasDesdePrimeiraVenda, JANELA_GIRO_DIAS);
+    const mediaVendaSemanal = diasComDado > 0 ? (vendasNoPeriodo / diasComDado) * 7 : 0;
     // Só é "sem dado confiável pra medir demanda" quando também está zerado — item com 5
     // unidades em estoque que não vendeu em 8 semanas não é falta de estoque pra vender, é
     // falta de demanda mesmo, não deveria repor (bug introduzido na reescrita de 2026-09-16,
@@ -744,6 +772,10 @@ export async function getReplenishmentPorVendas(
       quantidadeDisponivel: s.quantidadeDisponivel,
       vendasNoPeriodo,
       mediaVendaSemanal: Math.round(mediaVendaSemanal * 10) / 10,
+      // Dias reais usados pra calcular mediaVendaSemanal — < JANELA_GIRO_DIAS sinaliza amostra
+      // parcial (produto/coleção novo, ainda sem 8 semanas de histórico). Nunca escondido: UI usa
+      // isso pra avisar em vez de deixar a média parecer uma certeza de 8 semanas completas.
+      diasComDado,
       semGiroNoPeriodo,
       necessidadeBruta,
       precisaRepor,
@@ -799,6 +831,7 @@ export async function getReplenishmentPorVendas(
         quantidadeDisponivel: l.quantidadeDisponivel,
         vendasNoPeriodo: l.vendasNoPeriodo,
         mediaVendaSemanal: l.mediaVendaSemanal,
+        diasComDado: l.diasComDado,
         semGiroNoPeriodo: l.semGiroNoPeriodo,
         falta,
         // Reavaliado contra a alocação real do pool: uma loja que entraria na conta isoladamente
@@ -838,7 +871,14 @@ export async function getStockAging(
         status: { not: "Cancelada" },
         storeId: { in: storeIds },
         cod: { in: cods },
-        ...(filters.tabelasPreco !== undefined ? { tabelaPreco: { in: filters.tabelasPreco } } : {}),
+        // Correção 2026-12-07 (achado da auditoria "evolução completa"): tabelaPreco estrita aqui,
+        // sem o OR-com-null que saleWhere() exige (null = dado ainda não inferido, nunca "tabela
+        // proibida"). Validado contra o dev: boa parte das vendas tem tabelaPreco=null — filtrar
+        // Envelhecimento por Tabela de Preço perdia essas vendas no cálculo de 1ª/última
+        // venda/total vendido por linha.
+        ...(filters.tabelasPreco !== undefined
+          ? { OR: [{ tabelaPreco: { in: filters.tabelasPreco } }, { tabelaPreco: null }] }
+          : {}),
       },
       _min: { saleDate: true },
       _max: { saleDate: true },
@@ -911,6 +951,11 @@ export async function getStockAging(
         diasDesdeUltimaVenda: daysSince(ultimaVenda),
         totalVendido,
         sellThroughRate,
+        // Valor imobilizado NESTA linha (loja+produto+tamanho) — pedido de "unificar estoque
+        // parado + valor imobilizado" (missão "evolução completa", Pilar II, item #4 da matriz).
+        // Null quando o StockSnapshot não tem valorCusto (nunca assumido como R$0 — governança de
+        // dado, mesmo padrão de SugestaoBestSeller.valorEstoqueAtual em compras-inteligencia.ts).
+        valorImobilizado: s.valorCusto != null ? s.valorCusto * s.quantidadeDisponivel : null,
       };
     })
     .sort((a, b) => (b.diasDesdePrimeiraVenda ?? 999999) - (a.diasDesdePrimeiraVenda ?? 999999));
@@ -947,18 +992,24 @@ export async function getVarejoPriceMap(): Promise<Map<string, number>> {
 export async function getEstoqueAtual(filters: Pick<DashboardFilters, "storeIds" | "grupoIn">, dimension: Dimension) {
   const [stock, varejoPrices] = await Promise.all([latestStockSnapshots(filters), getVarejoPriceMap()]);
 
-  const byKey = new Map<string, { quantidade: number; valorCusto: number; valorVenda: number }>();
+  const byKey = new Map<string, { quantidade: number; valorCusto: number; valorVenda: number; semCustoCount: number }>();
   for (const s of stock) {
     const key = dimensionKey(dimension, s);
-    const acc = byKey.get(key) ?? { quantidade: 0, valorCusto: 0, valorVenda: 0 };
+    const acc = byKey.get(key) ?? { quantidade: 0, valorCusto: 0, valorVenda: 0, semCustoCount: 0 };
     acc.quantidade += s.quantidadeDisponivel;
+    // Correção 2026-12-07 (varredura sistemática pelo princípio "nunca trate custo ausente como 0
+    // silenciosamente", já aplicado em compras-inteligencia.ts/getStockAging): a soma em si
+    // continua igual (linha sem custo sempre contribuía 0 pro total, matematicamente correto),
+    // mas agora conta quantas linhas ficaram de fora — sem isso, um totalCusto baixo por SKUs sem
+    // custo cadastrado parecia "estoque de baixo valor" em vez de "dado incompleto".
+    if (s.valorCusto == null) acc.semCustoCount += 1;
     acc.valorCusto += (s.valorCusto ?? 0) * s.quantidadeDisponivel;
     acc.valorVenda += (varejoPrices.get(s.cod) ?? 0) * s.quantidadeDisponivel;
     byKey.set(key, acc);
   }
 
   return [...byKey.entries()]
-    .map(([key, v]) => ({ key, quantidade: v.quantidade, valorCusto: v.valorCusto, valorVenda: v.valorVenda }))
+    .map(([key, v]) => ({ key, quantidade: v.quantidade, valorCusto: v.valorCusto, valorVenda: v.valorVenda, semCustoCount: v.semCustoCount }))
     .sort((a, b) => b.quantidade - a.quantidade);
 }
 
@@ -967,11 +1018,13 @@ export async function getEstoqueAtual(filters: Pick<DashboardFilters, "storeIds"
 export async function getEstoqueAtualPorGrupoProduto(filters: Pick<DashboardFilters, "storeIds" | "grupoIn">) {
   const [stock, varejoPrices] = await Promise.all([latestStockSnapshots(filters), getVarejoPriceMap()]);
   // Chave composta separada — evita depender de split de string no nome do produto.
-  const byKey = new Map<string, { grupo: string; produto: string; quantidade: number; valorCusto: number; valorVenda: number }>();
+  const byKey = new Map<string, { grupo: string; produto: string; quantidade: number; valorCusto: number; valorVenda: number; semCustoCount: number }>();
   for (const s of stock) {
     const mapKey = `${s.grupo}\x00${s.produto}`;
-    const acc = byKey.get(mapKey) ?? { grupo: s.grupo, produto: s.produto, quantidade: 0, valorCusto: 0, valorVenda: 0 };
+    const acc = byKey.get(mapKey) ?? { grupo: s.grupo, produto: s.produto, quantidade: 0, valorCusto: 0, valorVenda: 0, semCustoCount: 0 };
     acc.quantidade += s.quantidadeDisponivel;
+    // Mesmo princípio de getEstoqueAtual acima — nunca esconder quantas linhas ficaram sem custo.
+    if (s.valorCusto == null) acc.semCustoCount += 1;
     acc.valorCusto += (s.valorCusto ?? 0) * s.quantidadeDisponivel;
     acc.valorVenda += (varejoPrices.get(s.cod) ?? 0) * s.quantidadeDisponivel;
     byKey.set(mapKey, acc);
@@ -990,6 +1043,7 @@ export async function getEstoqueAtualPorGrupoProduto(filters: Pick<DashboardFilt
       quantidade: v.quantidade,
       valorCusto: v.valorCusto,
       valorVenda: v.valorVenda,
+      semCustoCount: v.semCustoCount,
     }))
     .sort((a, b) => b.quantidade - a.quantidade);
 }
@@ -1000,18 +1054,20 @@ export async function getEstoqueAtualPorGrupoProduto(filters: Pick<DashboardFilt
 // escolher um tamanho e ver quais produtos têm estoque nele.
 export async function getEstoqueAtualPorTamanhoProduto(filters: Pick<DashboardFilters, "storeIds" | "grupoIn">) {
   const [stock, varejoPrices] = await Promise.all([latestStockSnapshots(filters), getVarejoPriceMap()]);
-  const byKey = new Map<string, { tamanho: string; produto: string; quantidade: number; valorCusto: number; valorVenda: number }>();
+  const byKey = new Map<string, { tamanho: string; produto: string; quantidade: number; valorCusto: number; valorVenda: number; semCustoCount: number }>();
   for (const s of stock) {
     const tamanho = s.tamanho && s.tamanho.trim() ? s.tamanho : "—";
     const mapKey = `${tamanho}\x00${s.produto}`;
-    const acc = byKey.get(mapKey) ?? { tamanho, produto: s.produto, quantidade: 0, valorCusto: 0, valorVenda: 0 };
+    const acc = byKey.get(mapKey) ?? { tamanho, produto: s.produto, quantidade: 0, valorCusto: 0, valorVenda: 0, semCustoCount: 0 };
     acc.quantidade += s.quantidadeDisponivel;
+    // Mesmo princípio de getEstoqueAtual acima.
+    if (s.valorCusto == null) acc.semCustoCount += 1;
     acc.valorCusto += (s.valorCusto ?? 0) * s.quantidadeDisponivel;
     acc.valorVenda += (varejoPrices.get(s.cod) ?? 0) * s.quantidadeDisponivel;
     byKey.set(mapKey, acc);
   }
   return [...byKey.values()]
-    .map((v) => ({ tamanho: v.tamanho, key: v.produto, quantidade: v.quantidade, valorCusto: v.valorCusto, valorVenda: v.valorVenda }))
+    .map((v) => ({ tamanho: v.tamanho, key: v.produto, quantidade: v.quantidade, valorCusto: v.valorCusto, valorVenda: v.valorVenda, semCustoCount: v.semCustoCount }))
     .sort((a, b) => b.quantidade - a.quantidade);
 }
 
@@ -1236,8 +1292,13 @@ const COBERTURA_PADRAO_MESES = 2;
 const MAPA_COMPRAS_INICIO = "2025-09";
 
 // Grupos fora do planejamento de compra (pedido do Rodrigo em 2026-09-08) — só nessa tela, os
-// outros grupos continuam aparecendo normalmente em Vendas/Estoque/etc.
-const MAPA_COMPRAS_GRUPOS_EXCLUIDOS = ["Ultra Dry", "Chapéu"];
+// outros grupos continuam aparecendo normalmente em Vendas/Estoque/etc. "Bola"/"Parafina"
+// adicionados em 2026-12-05 (achado da auditoria "evolução completa"): mesma característica de
+// "Chapéu" — 0 ProductionOrder (não passam por ordem de produção NENHUMA, ver comentário de
+// MesMapaCompras.recebimento abaixo) mas têm estoque/venda reais — sem a exclusão, o Mapa de
+// Compras projetava "Falta comprar" baseado num motor de produção que estruturalmente nunca vê
+// dado pra esses grupos. "Ultra Dry" é excluído por outro motivo (tem ProductionOrder real).
+const MAPA_COMPRAS_GRUPOS_EXCLUIDOS = ["Ultra Dry", "Chapéu", "Bola", "Parafina"];
 const MAPA_COMPRAS_MESES_FUTUROS = 12;
 
 function gerarListaMeses(inicio: string, fim: string): string[] {
@@ -1315,7 +1376,7 @@ export function somarSeriesMapaCompras(series: MesMapaCompras[][], todosMeses: s
 }
 
 export async function getMapaDeComprasDetalhado(
-  filters: Pick<DashboardFilters, "grupoIn">
+  filters: Pick<DashboardFilters, "grupoIn" | "colecaoIn">
 ): Promise<MapaComprasGrupo[]> {
   const hojeBrasiliaStr = todayBrasiliaStr(new Date());
   const mesAtual = hojeBrasiliaStr.slice(0, 7);
@@ -1334,8 +1395,23 @@ export async function getMapaDeComprasDetalhado(
   const todosMeses = gerarListaMeses(MAPA_COMPRAS_INICIO, mesFim);
   const mesesPassados = todosMeses.filter((m) => m < mesAtual);
 
+  // colecao segue a MESMA regra de returnWhere()/saleWhere() (core.ts): Return passa colecao=null
+  // também (histórico de devolução anterior a 2026-09-14 nunca teve esse campo preenchido —
+  // excluir sem isso faz o mesmo bug que o Rodrigo achou e corrigiu lá: devolução some do líquido
+  // ao filtrar por coleção). Sale/ProductionOrder/Gift não têm esse gap histórico documentado,
+  // então filtram estrito.
+  const colecaoFiltroEstrito = filters.colecaoIn ? Prisma.sql`AND "colecao" = ANY(${filters.colecaoIn})` : Prisma.empty;
+  const colecaoFiltroComNull = filters.colecaoIn
+    ? Prisma.sql`AND ("colecao" = ANY(${filters.colecaoIn}) OR "colecao" IS NULL)`
+    : Prisma.empty;
   const grupoFiltro = Prisma.sql`
     ${filters.grupoIn ? Prisma.sql`AND "grupo" = ANY(${filters.grupoIn})` : Prisma.empty}
+    ${colecaoFiltroEstrito}
+    AND "grupo" != ALL(${MAPA_COMPRAS_GRUPOS_EXCLUIDOS})
+  `;
+  const grupoFiltroReturn = Prisma.sql`
+    ${filters.grupoIn ? Prisma.sql`AND "grupo" = ANY(${filters.grupoIn})` : Prisma.empty}
+    ${colecaoFiltroComNull}
     AND "grupo" != ALL(${MAPA_COMPRAS_GRUPOS_EXCLUIDOS})
   `;
 
@@ -1350,7 +1426,7 @@ export async function getMapaDeComprasDetalhado(
       prisma.$queryRaw<{ grupo: string; produto: string; mes: Date; unidades: bigint; receita: number }[]>`
       SELECT "grupo", "produto", DATE_TRUNC('month', ("returnDate" AT TIME ZONE 'UTC') AT TIME ZONE 'America/Sao_Paulo') AS mes, SUM("quantidade") AS unidades, SUM("valorTotal") AS receita
       FROM "Return"
-      WHERE "status" != 'Cancelada' AND "returnDate" >= ${inicioHistorico} AND "returnDate" < ${inicioMesAtual} AND "grupo" != '(sem grupo)' ${grupoFiltro}
+      WHERE "status" != 'Cancelada' AND "returnDate" >= ${inicioHistorico} AND "returnDate" < ${inicioMesAtual} AND "grupo" != '(sem grupo)' ${grupoFiltroReturn}
       GROUP BY "grupo", "produto", mes
     `,
       prisma.$queryRaw<{ grupo: string; produto: string; mes: Date; unidades: bigint }[]>`
@@ -1389,6 +1465,7 @@ export async function getMapaDeComprasDetalhado(
             notIn: ["(sem grupo)", ...MAPA_COMPRAS_GRUPOS_EXCLUIDOS],
             ...(filters.grupoIn ? { in: filters.grupoIn } : {}),
           },
+          ...(filters.colecaoIn ? { colecao: { in: filters.colecaoIn } } : {}),
         },
         _sum: { quantidadeDisponivel: true },
       }),
@@ -1721,7 +1798,13 @@ export async function getStockCoverage(
         storeId: { in: storeIds },
         cod: { in: cods },
         saleDate: { gte: thirtyDaysAgo },
-        ...(filters.tabelasPreco !== undefined ? { tabelaPreco: { in: filters.tabelasPreco } } : {}),
+        // Correção 2026-12-07 (varredura sistemática pelo padrão descoberto na auditoria "evolução
+        // completa"): tabelaPreco estrita, sem o OR-com-null que saleWhere() exige — null é "dado
+        // ainda não inferido", nunca "tabela proibida". Mesmo achado real já validado em
+        // getStockAging/getSellthroughByColecao (boa parte das vendas tem tabelaPreco=null).
+        ...(filters.tabelasPreco !== undefined
+          ? { OR: [{ tabelaPreco: { in: filters.tabelasPreco } }, { tabelaPreco: null }] }
+          : {}),
       },
       _sum: { quantidade: true },
     }),

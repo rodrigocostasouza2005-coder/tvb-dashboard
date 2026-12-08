@@ -132,6 +132,19 @@ describe("calcularSugestaoBestSeller", () => {
     const r = calcularSugestaoBestSeller({ ...baseBestSeller, estoqueDisponivel: 100, estoqueComprometido: 30 });
     expect(r.estoqueDisponivelUtilizavel).toBe(70);
   });
+
+  // Capital imobilizado (missão "evolução completa", Pilar III, 2026-12) — diferente de
+  // valorEstimado (valor da COMPRA sugerida): valorEstoqueAtual é o valor do estoque JÁ existente.
+  it("valorEstoqueAtual = estoqueDisponivelUtilizavel × custoUnitario, nunca igual a valorEstimado", () => {
+    const r = calcularSugestaoBestSeller({ ...baseBestSeller, estoqueDisponivel: 100, estoqueComprometido: 0, custoUnitario: 25 });
+    expect(r.valorEstoqueAtual).toBe(100 * 25);
+    expect(r.valorEstoqueAtual).not.toBe(r.valorEstimado);
+  });
+
+  it("valorEstoqueAtual é null quando custoUnitario não foi resolvido — nunca assume 0", () => {
+    const r = calcularSugestaoBestSeller({ ...baseBestSeller, custoUnitario: null });
+    expect(r.valorEstoqueAtual).toBeNull();
+  });
 });
 
 describe("calcularSugestaoDrop", () => {
@@ -212,6 +225,17 @@ describe("calcularSugestaoDrop", () => {
     });
     // faltante seria 40, mas teto de orçamento é 500/50 = 10
     expect(r.quantidadeSugerida).toBe(10);
+  });
+
+  it("valorEstoqueAtual (Drop) = estoqueDisponivel × custoUnitario, independente de recompra bloqueada", () => {
+    const r = calcularSugestaoDrop({
+      ...baseDrop,
+      possibilidadeReposicao: PossibilidadeReposicao.NAO,
+      estoqueDisponivel: 40,
+      custoUnitario: 30,
+    });
+    expect(r.valorEstoqueAtual).toBe(40 * 30);
+    expect(r.quantidadeSugerida).toBe(0); // recompra bloqueada (NAO) nunca sugere comprar, mas o capital imobilizado existente continua reportado
   });
 });
 

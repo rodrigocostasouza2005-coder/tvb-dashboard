@@ -95,4 +95,35 @@ describe("getClienteRetencaoVarejo — pedido qualificado por loja", () => {
     expect(result.compraramMaisde1x).toBe(1);
     expect(result.compraram1x).toBe(0);
   });
+
+  // Bug corrigido 2026-12-07 (achado da auditoria "evolução completa"): o where de "1ª compra ALL
+  // TIME" filtrava tabelaPreco/marca estrito, sem o OR-com-null que saleWhere() exige — cliente
+  // cuja 1ª compra de verdade tinha tabelaPreco=null ficava invisível ao filtrar por tabela,
+  // fazendo a "1ª compra" aparente saltar pra uma venda bem mais recente (cliente antigo virava
+  // "novo"). Este teste prova que o groupBy do allTimeFirstSale recebe o OR, não o filtro estrito.
+  it("filtrar por tabela de preço não esconde a 1ª compra real (tabelaPreco=null) — cliente antigo não vira 'novo'", async () => {
+    const filtrosPorTabela = { ...baseFilters, tabelasPreco: ["Tabela varejo"] };
+
+    saleFindMany.mockResolvedValueOnce([
+      { clienteNome: "Joana Souza", saleDate: TO, dapicVendaId: 20, storeId: "store-leblon" },
+    ]);
+    saleGroupBy.mockResolvedValueOnce([{ clienteNome: "Joana Souza", _min: { saleDate: new Date("2025-11-18") } }]);
+
+    const { getClienteRetencaoVarejo } = await import("../clientes");
+    const result = await getClienteRetencaoVarejo(filtrosPorTabela);
+
+    // O groupBy (allTimeFirstSale) tem que receber o OR-com-null pra tabelaPreco, não o filtro
+    // estrito { in: [...] } sozinho — senão a venda null (histórica, de novembro/2025) nunca
+    // apareceria pro Postgres de verdade, e o teste não pegaria a regressão.
+    const whereUsado = saleGroupBy.mock.calls[0][0].where;
+    const condicoes = whereUsado.AND as Record<string, unknown>[];
+    const condTabela = condicoes.find((c) => "OR" in c) as { OR: Record<string, unknown>[] } | undefined;
+    expect(condTabela?.OR).toEqual(
+      expect.arrayContaining([{ tabelaPreco: { in: ["Tabela varejo"] } }, { tabelaPreco: null }])
+    );
+
+    const mesAtual = result.months.find((m) => m.month === "2026-10");
+    expect(mesAtual?.novos).toBe(0);
+    expect(mesAtual?.recorrentes).toBe(1);
+  });
 });

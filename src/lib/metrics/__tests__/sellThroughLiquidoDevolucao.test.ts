@@ -145,3 +145,37 @@ describe("getStockAging — sell-through 'empresa inteira' líquido de devoluç�
     expect(rows[0].sellThroughRate).toBeCloseTo(85.71, 1);
   });
 });
+
+// Valor imobilizado (missão "evolução completa", Pilar II, item #4 da matriz de priorização,
+// 2026-12) — unifica estoque parado (dias/giro, já existia) com valor em R$ numa tela só.
+describe("getStockAging — valorImobilizado", () => {
+  it("valorImobilizado = valorCusto × quantidadeDisponivel quando o StockSnapshot tem custo cadastrado", async () => {
+    latestStockSnapshots.mockResolvedValue([
+      { storeId: "s1", cod: "C1", produto: "Produto X", grupo: "G1", tamanho: "M", colecao: null, quantidadeDisponivel: 5, valorCusto: 12.5 },
+    ]);
+    saleGroupBy.mockResolvedValue([]);
+    returnGroupBy.mockResolvedValue([]);
+    storeFindMany.mockResolvedValue([{ id: "s1", name: "Loja 1" }]);
+    productionOrderGroupBy.mockResolvedValue([]);
+
+    const { getStockAging } = await import("../estoque");
+    const rows = await getStockAging({ storeIds: undefined, grupoIn: undefined, tabelasPreco: undefined });
+
+    expect(rows[0].valorImobilizado).toBe(5 * 12.5);
+  });
+
+  it("valorImobilizado é null quando valorCusto não foi cadastrado — nunca assume R$0", async () => {
+    latestStockSnapshots.mockResolvedValue([
+      { storeId: "s1", cod: "C2", produto: "Produto Y", grupo: "G1", tamanho: "M", colecao: null, quantidadeDisponivel: 8, valorCusto: null },
+    ]);
+    saleGroupBy.mockResolvedValue([]);
+    returnGroupBy.mockResolvedValue([]);
+    storeFindMany.mockResolvedValue([{ id: "s1", name: "Loja 1" }]);
+    productionOrderGroupBy.mockResolvedValue([]);
+
+    const { getStockAging } = await import("../estoque");
+    const rows = await getStockAging({ storeIds: undefined, grupoIn: undefined, tabelasPreco: undefined });
+
+    expect(rows[0].valorImobilizado).toBeNull();
+  });
+});

@@ -34,6 +34,7 @@ jobs:
         run: npx prisma validate
         env:
           DATABASE_URL: postgresql://test:test@localhost:5432/test
+          DIRECT_DATABASE_URL: postgresql://test:test@localhost:5432/test
       - name: Run test suite
         run: npm test
       - name: TypeScript typecheck

@@ -1,10 +1,10 @@
 import { redirect } from "next/navigation";
 import { getSessionUser } from "@/lib/auth";
-import { getEstoqueMinimoManual } from "@/lib/metrics";
+import { getEstoqueMinimoManual, construirAlertaEstoqueMinimo } from "@/lib/metrics";
 import { getGrupoRestriction, getStoreRestriction } from "@/lib/permissions";
 import { requireTabAccess } from "@/lib/tabs";
 import { StatTile } from "../stat-tile";
-import { NivelBadge, formatNumero } from "../estoque-minimo-manual/format";
+import { AlertCard } from "../alert-card";
 
 // Aba nova (pedido do Rodrigo, 2026-11-24): "aba pra alerta de quanto estiver chegando perto" do
 // Estoque Mínimo Manual (mínimo da EMPRESA TODA, não confundir com a aba "Estoque Mínimo" por
@@ -61,43 +61,19 @@ export default async function EstoqueMinimoAlertasPage() {
           Nenhum SKU em Crítico ou Atenção no momento.
         </div>
       ) : (
-        <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-1)] shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
+        <div className="space-y-6">
           {produtos.map(([produto, items]) => (
-            <div key={produto} className="border-b border-[var(--gridline)] px-4 py-3 last:border-0">
-              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-                <span className="text-sm font-medium text-[var(--text-primary)]">{produto}</span>
-                <a
-                  href={`/dashboard/estoque-minimo-manual?busca=${encodeURIComponent(produto)}`}
-                  className="text-xs text-[var(--series-1)] hover:underline"
-                >
-                  Editar mínimo →
-                </a>
+            <section key={produto}>
+              <h2 className="mb-2 text-sm font-medium text-[var(--text-primary)]">{produto}</h2>
+              <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+                {items.map((item) => {
+                  const alerta = construirAlertaEstoqueMinimo(item);
+                  // nivelAlerta já é CRITICO/ATENCAO aqui (emAlerta já filtrou) — alerta nunca é
+                  // null de verdade, só a guarda de tipo exige o check.
+                  return alerta ? <AlertCard key={item.cod} alerta={alerta} /> : null;
+                })}
               </div>
-              <div className="divide-y divide-[var(--gridline)]">
-                {items.map((item) => (
-                  <div key={item.cod} className="flex flex-wrap items-center justify-between gap-2 py-1.5 text-xs">
-                    <span className="flex items-center gap-2 text-[var(--text-secondary)]">
-                      {item.cor ? `${item.cor} · ` : ""}
-                      {item.tamanho ?? "—"}
-                      <span className="text-[var(--text-muted)]">({item.cod})</span>
-                      <NivelBadge nivel={item.nivelAlerta} />
-                    </span>
-                    <span className="text-[var(--text-secondary)]">
-                      Mínimo: <strong className="text-[var(--text-primary)]">{formatNumero(item.minimoDefinido ?? 0)}</strong>
-                      {" · "}Consolidado: <strong className="text-[var(--text-primary)]">{formatNumero(item.estoqueConsolidado)}</strong>
-                      {item.diasAteCruzarMinimo != null && (
-                        <>
-                          {" · "}
-                          {item.diasAteCruzarMinimo <= 0
-                            ? "já abaixo do mínimo"
-                            : `${item.diasAteCruzarMinimo.toFixed(0)}d até cruzar`}
-                        </>
-                      )}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </div>
+            </section>
           ))}
         </div>
       )}

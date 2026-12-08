@@ -2000,6 +2000,24 @@ export async function getClienteRetencaoVarejo(filters: DashboardFilters, vended
   const baseWhere = saleWhere(filters);
   const norm = (n: string) => n.trim().toUpperCase();
 
+  // Correção 2026-12-07 (achado da auditoria "evolução completa"): este where (allTimeFirstSale,
+  // abaixo) era reimplementado à mão com tabelaPreco/marca ESTRITOS — sem o OR-com-null que
+  // saleWhere() exige pra esses 2 campos (core.ts: null é "dado ainda não inferido", nunca "tabela/
+  // marca proibida" — achado real de 2026-11-14 pra Return, mesma regra vale aqui pra Sale).
+  // Resultado: cliente cuja PRIMEIRA compra tinha tabelaPreco/marca=null ficava invisível ao
+  // filtrar por tabela/marca — a "1ª compra" aparente virava uma data bem mais recente,
+  // classificando cliente antigo como "novo". Validado contra o dev: 34% dos clientes testados com
+  // venda em "Tabela varejo" tinham a 1ª compra errada em até ~1 ano.
+  // Mesma construção de OR que saleWhere() usa — não chama saleWhere() direto porque esta query é
+  // ALL TIME (sem `from`) e deliberadamente NÃO inclui tamanhoIn/colecaoIn (igual ao comportamento
+  // de antes do fix: "1ª compra" aqui é definida por loja/marca/tabela/grupo, não por qual peça
+  // específica foi comprada — colecaoIn/tamanhoIn continuam só recortando `salesInPeriod` acima).
+  const orConditionsAllTime: Prisma.SaleWhereInput[] = [];
+  if (filters.marcas !== undefined) orConditionsAllTime.push({ OR: [{ marca: { in: filters.marcas } }, { marca: null }] });
+  if (filters.tabelasPreco !== undefined) {
+    orConditionsAllTime.push({ OR: [{ tabelaPreco: { in: filters.tabelasPreco } }, { tabelaPreco: null }] });
+  }
+
   const [salesInPeriod, allTimeFirstSale, historicoInPeriod, historicoAllTimeFirst] = await Promise.all([
     prisma.sale.findMany({
       where: { ...baseWhere, clienteNome: { not: null }, ...(vendedor ? { vendedor } : {}) },
@@ -2012,10 +2030,9 @@ export async function getClienteRetencaoVarejo(filters: DashboardFilters, vended
         clienteNome: { not: null },
         saleDate: { lte: filters.to },
         ...(filters.storeIds !== undefined ? { storeId: { in: filters.storeIds } } : {}),
-        ...(filters.marcas !== undefined ? { marca: { in: filters.marcas } } : {}),
-        ...(filters.tabelasPreco !== undefined ? { tabelaPreco: { in: filters.tabelasPreco } } : {}),
         ...(filters.grupoIn ? { grupo: { in: filters.grupoIn } } : {}),
         ...(vendedor ? { vendedor } : {}),
+        ...(orConditionsAllTime.length ? { AND: orConditionsAllTime } : {}),
       },
       _min: { saleDate: true },
     }),

@@ -82,7 +82,9 @@ export async function getCmvMensalPorGrupo(filters: DashboardFilters, gruposIn: 
       AND "saleDate" <= ${filters.to}
       AND "grupo" = ANY(${gruposIn})
       ${filters.storeIds !== undefined ? Prisma.sql`AND "storeId" = ANY(${filters.storeIds})` : Prisma.empty}
-      ${filters.marcas !== undefined ? Prisma.sql`AND "marca" = ANY(${filters.marcas})` : Prisma.empty}
+      -- Correção 2026-12-07 (varredura sistemática): marca estava estrita aqui, sem o OR-com-null
+      -- que a linha de tabelaPreco abaixo já tinha — inconsistência dentro da mesma query.
+      ${filters.marcas !== undefined ? Prisma.sql`AND ("marca" = ANY(${filters.marcas}) OR "marca" IS NULL)` : Prisma.empty}
       ${filters.tabelasPreco !== undefined ? Prisma.sql`AND ("tabelaPreco" = ANY(${filters.tabelasPreco}) OR "tabelaPreco" IS NULL)` : Prisma.empty}
       ${filters.colecaoIn ? Prisma.sql`AND "colecao" = ANY(${filters.colecaoIn})` : Prisma.empty}
       ${canal === "b2b" ? Prisma.sql`AND ("tabelaPreco" = 'Tabela atacado' OR "clienteNome" = ANY(${b2bClientes}))` : Prisma.empty}

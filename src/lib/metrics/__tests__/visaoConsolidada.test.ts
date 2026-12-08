@@ -151,6 +151,12 @@ describe("getVisaoConsolidadaCompras", () => {
     // participação em % soma ~100 entre os grupos (quando há verba sugerida)
     const somaParticipacao = visao.porGrupo.reduce((s, g) => s + (g.participacaoVerbaSugeridaPct ?? 0), 0);
     expect(Math.round(somaParticipacao)).toBe(100);
+
+    // Painel de confiabilidade (item #8 da matriz, 2026-12): sem CoberturaMeta cadastrada
+    // (mock acima resolve []), o Best Seller roda sem lead time/estoque de segurança cadastrado
+    // (aviso real) -- o Drop não usa esses 2 campos, então só 1 dos 2 itens tem aviso aqui.
+    expect(visao.totalRecomendacoes).toBe(2);
+    expect(visao.recomendacoesComAviso).toBe(1);
   });
 
   it("orçamento insuficiente para os dois -> prioriza em vez de cortar proporcionalmente, e expõe os fatores", async () => {

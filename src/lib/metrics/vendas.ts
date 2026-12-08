@@ -683,7 +683,9 @@ function giftWhere(filters: DashboardFilters): Prisma.GiftWhereInput {
   return {
     giftDate: { gte: filters.from, lte: filters.to },
     ...(filters.storeIds !== undefined ? { storeId: { in: filters.storeIds } } : {}),
-    ...(filters.marcas !== undefined ? { marca: { in: filters.marcas } } : {}),
+    // Correção 2026-12-07 (varredura sistemática pelo padrão descoberto na auditoria "evolução
+    // completa"): marca estrita, sem o OR-com-null que saleWhere() exige.
+    ...(filters.marcas !== undefined ? { OR: [{ marca: { in: filters.marcas } }, { marca: null }] } : {}),
     ...(filters.grupoIn ? { grupo: { in: filters.grupoIn } } : {}),
   };
 }
@@ -886,12 +888,23 @@ export async function getReturnsByDay(filters: DashboardFilters) {
 // Devoluções não têm vendedor no schema, mas dapicVendaId é o mesmo id da venda original —
 // junta de volta com Sale (storeId+dapicVendaId) pra descobrir de qual vendedor foi cada
 // devolução. Chave storeId::vendedor porque o mesmo vendedor pode aparecer em mais de uma loja.
-async function getDevolvidoPorVendedor(filters: Pick<DashboardFilters, "storeIds" | "grupoIn" | "from" | "to">) {
+//
+// Gap de dado real (auditoria "melhora tudo", 2026-12): ~9,4% das devoluções com dapicVendaId não
+// têm NENHUMA Sale correspondente por storeId+dapicVendaId (devolução órfã — sync incompleto de
+// histórico, não bug de cálculo). Essas caem no `if (!vendedor) continue` abaixo e nunca são
+// descontadas de nenhum vendedor — o TOTAL da empresa continua certo (desconta direto via
+// saleWhere/returnWhere), mas o ranking por vendedor fica levemente otimista nesse recorte.
+// `orfaos` devolve esse gap pra UI avisar, em vez de apresentar o ranking como 100% completo
+// (pedido de governança de dados: nunca esconder falha de correspondência como se fosse sucesso).
+async function getDevolvidoPorVendedor(
+  filters: Pick<DashboardFilters, "storeIds" | "grupoIn" | "from" | "to">
+): Promise<{ porVendedor: Map<string, { valor: number; unidades: number }>; orfaos: { valor: number; unidades: number } }> {
   const returns = await prisma.return.findMany({
     where: { ...returnWhere(filters), dapicVendaId: { not: null } },
     select: { storeId: true, dapicVendaId: true, valorTotal: true, quantidade: true },
   });
-  if (returns.length === 0) return new Map<string, { valor: number; unidades: number }>();
+  const vazio = { porVendedor: new Map<string, { valor: number; unidades: number }>(), orfaos: { valor: 0, unidades: 0 } };
+  if (returns.length === 0) return vazio;
 
   const dapicVendaIds = [...new Set(returns.map((r) => r.dapicVendaId as number))];
   const storeIds = [...new Set(returns.map((r) => r.storeId))];
@@ -901,20 +914,37 @@ async function getDevolvidoPorVendedor(filters: Pick<DashboardFilters, "storeIds
   });
   const vendedorByVenda = new Map(sales.map((s) => [`${s.storeId}::${s.dapicVendaId}`, s.vendedor as string]));
 
-  const devolvidoPorVendedor = new Map<string, { valor: number; unidades: number }>();
+  const porVendedor = new Map<string, { valor: number; unidades: number }>();
+  const orfaos = { valor: 0, unidades: 0 };
   for (const r of returns) {
     const vendedor = vendedorByVenda.get(`${r.storeId}::${r.dapicVendaId}`);
-    if (!vendedor) continue;
+    if (!vendedor) {
+      orfaos.valor += r.valorTotal;
+      orfaos.unidades += r.quantidade;
+      continue;
+    }
     const key = `${r.storeId}::${vendedor}`;
-    const cur = devolvidoPorVendedor.get(key) ?? { valor: 0, unidades: 0 };
-    devolvidoPorVendedor.set(key, { valor: cur.valor + r.valorTotal, unidades: cur.unidades + r.quantidade });
+    const cur = porVendedor.get(key) ?? { valor: 0, unidades: 0 };
+    porVendedor.set(key, { valor: cur.valor + r.valorTotal, unidades: cur.unidades + r.quantidade });
   }
-  return devolvidoPorVendedor;
+  return { porVendedor, orfaos };
 }
 
-export async function getVendedorRanking(filters: DashboardFilters) {
+export type VendedorRankingRow = {
+  vendedor: string;
+  storeName: string;
+  pedidos: number;
+  unidadesBrutas: number;
+  unidadesLiquidas: number;
+  receitaBruta: number;
+  receitaLiquida: number;
+};
+
+export async function getVendedorRanking(
+  filters: DashboardFilters
+): Promise<{ rows: VendedorRankingRow[]; devolucaoOrfa: { valor: number; unidades: number } }> {
   const where: Prisma.SaleWhereInput = { ...saleWhere(filters), vendedor: { not: null } };
-  const [rows, pedidosRows, devolvidoPorVendedor] = await Promise.all([
+  const [rows, pedidosRows, { porVendedor: devolvidoPorVendedor, orfaos: devolucaoOrfa }] = await Promise.all([
     prisma.sale.groupBy({
       by: ["storeId", "vendedor"],
       where,
@@ -941,7 +971,7 @@ export async function getVendedorRanking(filters: DashboardFilters) {
   const stores = await prisma.store.findMany({ where: { id: { in: storeIds } } });
   const storeName = new Map(stores.map((s) => [s.id, s.name]));
 
-  return rows
+  const rowsOrdenadas = rows
     .map((r) => {
       const receitaBruta = r._sum.valorTotalLiquido ?? 0;
       const unidadesBrutas = r._sum.quantidade ?? 0;
@@ -957,6 +987,8 @@ export async function getVendedorRanking(filters: DashboardFilters) {
       };
     })
     .sort((a, b) => b.receitaBruta - a.receitaBruta);
+
+  return { rows: rowsOrdenadas, devolucaoOrfa };
 }
 
 export async function getMonthlySalesByStore(filters: DashboardFilters, canal: Canal = "todos") {
@@ -1122,14 +1154,18 @@ export async function getDistinctProdutosPorGrupo(
   filters: Pick<DashboardFilters, "storeIds" | "marcas" | "tabelasPreco">,
   grupo: string
 ): Promise<string[]> {
+  const orConditionsProd: Prisma.SaleWhereInput[] = [];
+  // Correção 2026-12-07 (varredura sistemática): marca estava estrita aqui (sem OR-com-null),
+  // enquanto tabelaPreco (abaixo) já tinha o fix certo — inconsistência dentro da mesma função.
+  if (filters.marcas !== undefined) orConditionsProd.push({ OR: [{ marca: { in: filters.marcas } }, { marca: null }] });
+  if (filters.tabelasPreco !== undefined) {
+    orConditionsProd.push({ OR: [{ tabelaPreco: { in: filters.tabelasPreco } }, { tabelaPreco: null }] });
+  }
   const rows = await prisma.sale.findMany({
     where: {
       grupo,
       ...(filters.storeIds !== undefined ? { storeId: { in: filters.storeIds } } : {}),
-      ...(filters.marcas !== undefined ? { marca: { in: filters.marcas } } : {}),
-      ...(filters.tabelasPreco !== undefined
-        ? { OR: [{ tabelaPreco: { in: filters.tabelasPreco } }, { tabelaPreco: null }] }
-        : {}),
+      ...(orConditionsProd.length ? { AND: orConditionsProd } : {}),
     },
     select: { produto: true },
     distinct: ["produto"],
@@ -1151,7 +1187,7 @@ export type DailyProdutoPoint = {
 // mês pra dia a pedido do Rodrigo logo em seguida). Mesmo padrão de getSalesByDayPerStore, mas
 // filtrado por produto e já líquido (desconta devolução por dia).
 export async function getDailySalesByProduto(
-  filters: Pick<DashboardFilters, "storeIds" | "marcas" | "tabelasPreco" | "grupoIn" | "from" | "to">,
+  filters: Pick<DashboardFilters, "storeIds" | "marcas" | "tabelasPreco" | "grupoIn" | "colecaoIn" | "from" | "to">,
   produto: string,
   canal: Canal = "todos"
 ): Promise<DailyProdutoPoint[]> {
@@ -1173,6 +1209,7 @@ export async function getDailySalesByProduto(
         ${filters.marcas !== undefined ? Prisma.sql`AND ("marca" = ANY(${filters.marcas}) OR "marca" IS NULL)` : Prisma.empty}
         ${filters.tabelasPreco !== undefined ? Prisma.sql`AND ("tabelaPreco" = ANY(${filters.tabelasPreco}) OR "tabelaPreco" IS NULL)` : Prisma.empty}
         ${filters.grupoIn ? Prisma.sql`AND "grupo" = ANY(${filters.grupoIn})` : Prisma.empty}
+        ${filters.colecaoIn ? Prisma.sql`AND "colecao" = ANY(${filters.colecaoIn})` : Prisma.empty}
         ${canal === "b2b" ? Prisma.sql`AND ("tabelaPreco" = 'Tabela atacado' OR "clienteNome" = ANY(${b2bClientes}))` : Prisma.empty}
         ${canal === "b2c" ? Prisma.sql`AND "tabelaPreco" IS DISTINCT FROM 'Tabela atacado' AND ("clienteNome" IS NULL OR "clienteNome" <> ALL(${b2bClientes}))` : Prisma.empty}
       GROUP BY day
@@ -1234,7 +1271,7 @@ export async function getDailySalesByProduto(
 // nova só (não 1 por loja), mesmo padrão de "data+series" já usado em getSalesByDayPerStore
 // (nome de série = store.displayGroup ?? store.name, mesma função de label do resto do Radar).
 export async function getDailySalesByProdutoPorLoja(
-  filters: Pick<DashboardFilters, "storeIds" | "marcas" | "tabelasPreco" | "grupoIn" | "from" | "to">,
+  filters: Pick<DashboardFilters, "storeIds" | "marcas" | "tabelasPreco" | "grupoIn" | "colecaoIn" | "from" | "to">,
   produto: string
 ): Promise<{ data: Record<string, string | number>[]; series: string[] }> {
   const [salesRows, returnRows] = await Promise.all([
@@ -1252,6 +1289,7 @@ export async function getDailySalesByProdutoPorLoja(
         ${filters.marcas !== undefined ? Prisma.sql`AND ("marca" = ANY(${filters.marcas}) OR "marca" IS NULL)` : Prisma.empty}
         ${filters.tabelasPreco !== undefined ? Prisma.sql`AND ("tabelaPreco" = ANY(${filters.tabelasPreco}) OR "tabelaPreco" IS NULL)` : Prisma.empty}
         ${filters.grupoIn ? Prisma.sql`AND "grupo" = ANY(${filters.grupoIn})` : Prisma.empty}
+        ${filters.colecaoIn ? Prisma.sql`AND "colecao" = ANY(${filters.colecaoIn})` : Prisma.empty}
       GROUP BY day, "storeId"
       ORDER BY day ASC
     `,
@@ -1394,14 +1432,32 @@ export async function getGiftsByDayByStore(filters: DashboardFilters) {
 // Exclui a coleção "BESTSELLER" (linha permanente/best-seller marcada assim no DAPIC) — esses
 // produtos naturalmente têm bastante estoque e podem ter uma janela de 30d fraca por acaso, mas
 // não são o que precisa de incentivo (Rodrigo confirmou em 2026-08-10, ex: Ultra Light Black).
-export async function getTopParaIncentivar(dias = 30, limit = 10, storeIds?: string[]) {
+// Correção 2026-12-07 (achado da auditoria "evolução completa"): faltavam marcas/tabelasPreco —
+// a página de Resumo do Dia calcula allowedMarcas/allowedTabelasPreco (getMarcaRestriction/
+// getTabelaPrecoRestrictionSemAtacado) e aplica em getVendasHojeComComparacao/
+// getMaisVendidosSemana, mas não tinha como passar pra cá (a função nem aceitava os parâmetros).
+// Confirmado com o Rodrigo: contas reais (gestao@tvbshorts.com, vendedor@tvbshorts.com) têm
+// allowedTabelasPreco restrito — sem esse filtro, "Produtos parados" misturava tabela de preço
+// que o usuário não deveria ver (ex: Tabela atacado/Black Friday) com o resto da tela corretamente
+// restrita. `marcas` só entra no lado de Sale (StockSnapshot não tem campo marca — mesma limitação
+// estrutural de stockWhere/getStockVsSales; hoje nenhum usuário real tem allowedMarcas restrito,
+// então essa lacuna específica não tem impacto confirmado ainda, mas o parâmetro já existe pronto
+// pro dia que precisar).
+export async function getTopParaIncentivar(
+  dias = 30,
+  limit = 10,
+  storeIds?: string[],
+  grupoIn?: string[],
+  marcas?: string[],
+  tabelasPreco?: string[]
+) {
   const desde = new Date();
   desde.setDate(desde.getDate() - dias);
 
   const [stock, vendas] = await Promise.all([
     prisma.stockSnapshot.groupBy({
       by: ["produto"],
-      where: { ...stockWhere({ storeIds }), colecao: { not: "BESTSELLER" } },
+      where: { ...stockWhere({ storeIds, grupoIn }), colecao: { not: "BESTSELLER" } },
       _sum: { quantidadeDisponivel: true },
     }),
     // Bug real achado em 2026-11-25: montava o próprio `where` (só saleDate+storeId) em vez de
@@ -1412,7 +1468,7 @@ export async function getTopParaIncentivar(dias = 30, limit = 10, storeIds?: str
     // prática nunca pegava venda além de "agora" de qualquer jeito).
     prisma.sale.groupBy({
       by: ["produto"],
-      where: saleWhere({ storeIds, from: desde, to: new Date() }),
+      where: saleWhere({ storeIds, grupoIn, marcas, tabelasPreco, from: desde, to: new Date() }),
       _sum: { quantidade: true },
     }),
   ]);
@@ -1466,13 +1522,15 @@ export async function getSiteVarejoCidades(filters: DashboardFilters) {
   // Devolução no mesmo recorte do mapa — pedido do Rodrigo em 2026-10-06 pra mostrar o total
   // líquido do Site ao lado do bruto. Só o TOTAL, não por estado: Return não tem campo
   // estado/cidade (limitação de schema, não dá pra ratear a devolução no mapa por UF).
+  // Mesmo fix de getAtacadoCidades/getAtacadoClientes: _count:{dapicVendaId} sem o campo no "by"
+  // contava toda LINHA/item de um pedido como 1 pedido (um pedido com 5 SKUs virava "5 pedidos").
+  // Incluindo dapicVendaId no "by", o Postgres colapsa por pedido de verdade antes de agregar por
+  // cidade/estado — storeId é constante aqui (só a loja CD), então não precisa entrar no "by".
   const [rows, devolucao] = await Promise.all([
     prisma.sale.groupBy({
-      by: ["cidade", "estado"],
+      by: ["cidade", "estado", "dapicVendaId"],
       where,
       _sum: { quantidade: true, valorTotalLiquido: true },
-      _count: { dapicVendaId: true },
-      orderBy: { _sum: { valorTotalLiquido: "desc" } },
     }),
     prisma.return.aggregate({
       where: siteVarejoReturnWhere(filters, cdStore.id),
@@ -1480,13 +1538,18 @@ export async function getSiteVarejoCidades(filters: DashboardFilters) {
     }),
   ]);
 
-  const mapped = rows.map(r => ({
-    cidade: r.cidade ?? "—",
-    estado: r.estado ?? "—",
-    unidades: r._sum.quantidade ?? 0,
-    receita: r._sum.valorTotalLiquido ?? 0,
-    pedidos: r._count.dapicVendaId,
-  }));
+  const porCidadeEstado = new Map<string, { cidade: string; estado: string; unidades: number; receita: number; pedidos: number }>();
+  for (const r of rows) {
+    const cidade = r.cidade ?? "—";
+    const estado = r.estado ?? "—";
+    const key = `${cidade}::${estado}`;
+    const acc = porCidadeEstado.get(key) ?? { cidade, estado, unidades: 0, receita: 0, pedidos: 0 };
+    acc.unidades += r._sum.quantidade ?? 0;
+    acc.receita += r._sum.valorTotalLiquido ?? 0;
+    acc.pedidos += 1;
+    porCidadeEstado.set(key, acc);
+  }
+  const mapped = [...porCidadeEstado.values()].sort((a, b) => b.receita - a.receita);
 
   return {
     rows: mapped,

@@ -102,6 +102,18 @@ export function limiarExcessivo(tipoPosicao: TipoPosicao): number {
   return tipoPosicao === "cd_site" ? COBERTURA_EXCESSIVA_CD_SITE_DIAS : COBERTURA_EXCESSIVA_DIAS;
 }
 
+// Regra de negócio explícita do Rodrigo (2026-12-04): grupo "Bola" nunca vai ser vendido no site —
+// decisão comercial, não um gap de dado. Por isso o CD/Site zerado + 0 venda no site pra esse grupo
+// NÃO é a ambiguidade "falta de demanda OU ruptura impedindo a venda" (ver Passo 3 abaixo): é
+// certeza de falta de demanda, porque a peça nunca esteve à venda ali. Sinalizar "necessidade de
+// reposição" pra Bola seria dizer que existe (ou pode existir) ruptura no site pra um grupo que
+// nunca teve — e nunca vai ter — presença lá. Lista extensível se outro grupo físico-only aparecer.
+const GRUPOS_NUNCA_NO_SITE = ["Bola"];
+
+function nuncaVendeNoSite(grupo: string): boolean {
+  return GRUPOS_NUNCA_NO_SITE.includes(grupo);
+}
+
 // `contexto.recemLancado` (opcional, default indefinido = comportamento IDÊNTICO ao de antes desta
 // correção): true só quando o chamador já verificou, com dado real, as DUAS condições que
 // justificam "ainda não teve chance de vender" em vez de "parou de vender":
@@ -778,7 +790,9 @@ export function calcularMovimentacoes(
       // dado disponível. Em vez de cair num MANTER silencioso de "sem interesse", sinaliza
       // necessidade de reposição explicitamente (recolher da loja não resolveria uma ruptura no
       // site: o problema é falta de peça em algum ponto da cadeia, não má alocação).
-      if (cdSite && cdSite.estoqueAtual === 0 && !potencialOnline) {
+      // EXCETO quando o grupo nunca vende no site (GRUPOS_NUNCA_NO_SITE): aí não existe ambiguidade
+      // nenhuma — é certeza de falta de demanda, não ruptura — então não entra neste bloco.
+      if (cdSite && cdSite.estoqueAtual === 0 && !potencialOnline && !nuncaVendeNoSite(contexto.grupo)) {
         // registrarManter(cdSite...) — não registrarManter(v...): o fato é sobre o CD/Site (zerado
         // pra esse cod), não sobre a loja sendo avaliada aqui. Usar `v` faria o MESMO fato aparecer
         // UMA VEZ POR LOJA candidata a recolhimento (registrarManter dedupe por posicaoId, que
@@ -1460,6 +1474,19 @@ async function montarComparacaoSemCache(filters: ComparacaoFiltro): Promise<Comp
   const variantes: ComparacaoVariante[] = [];
   for (const cod of cods) {
     const meta = metaPorCod.get(cod)!;
+    // Correção 2026-12-08 (pedido real do Rodrigo, mesmo achado já corrigido em
+    // getReplenishmentPorVendas/estoque.ts e getProdutosPlanejamento/planejamento-estoque.ts):
+    // velocidadeDiaria dividia SEMPRE pelos 30 ou 90 dias cheios, mesmo quando o cod tem menos
+    // histórico real — diluindo a velocidade de coleção/produto novo e mascarando ruptura real
+    // (coberturaDias ficava artificialmente alto). Reaproveita primeiraVendaPorCod (já buscada
+    // acima pra calcularRecemLancado, SEM filtro de data/loja — "já vendeu alguma vez em QUALQUER
+    // posição") como teto conservador: se o cod inteiro só vendeu por 1ª vez há N dias, nenhuma
+    // posição individual pode ter mais que N dias de histórico real tampouco. Não é uma 3ª query
+    // nova — zero custo adicional.
+    const primeiraVendaCod = primeiraVendaPorCod.get(cod) ?? null;
+    const diasComDadoCod = primeiraVendaCod ? Math.floor((agora.getTime() - primeiraVendaCod.getTime()) / 86_400_000) : 0;
+    const diasComDado30 = Math.min(diasComDadoCod, JANELA_DIAS.d30);
+    const diasComDado90 = Math.min(diasComDadoCod, JANELA_DIAS.d90);
     const porLoja: VariantePorLoja[] = todasPosicoes.map((p) => {
       const k = key(p.posicaoId, cod);
       const estoqueAtual = estoquePorPosicao.get(k) ?? 0;
@@ -1472,7 +1499,10 @@ async function montarComparacaoSemCache(filters: ComparacaoFiltro): Promise<Comp
       const vendasDias30 = vendasEfetivasCdSite(v30.get(k) ?? 0, demandaLojas(v30));
       const vendasDias60 = vendasEfetivasCdSite(v60.get(k) ?? 0, demandaLojas(v60));
       const vendasDias90 = vendasEfetivasCdSite(v90.get(k) ?? 0, demandaLojas(v90));
-      const velocidadeDiaria = vendasDias30 > 0 ? vendasDias30 / 30 : vendasDias90 / 90;
+      const velocidadeDiaria =
+        vendasDias30 > 0
+          ? (diasComDado30 > 0 ? vendasDias30 / diasComDado30 : 0)
+          : (diasComDado90 > 0 ? vendasDias90 / diasComDado90 : 0);
       const coberturaDias = velocidadeDiaria > 0 ? Math.round((estoqueAtual / velocidadeDiaria) * 10) / 10 : null;
       // Mínimo vigente: StockMinimumRule (regra manual do Rodrigo, mais específica ganha —
       // matchMinimumRule) com fallback no mínimo que vem do DAPIC. Pro CD/Site, a regra pode estar

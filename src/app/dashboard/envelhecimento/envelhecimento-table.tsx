@@ -13,6 +13,7 @@ type Row = {
   ultimaVenda: Date | null;
   diasDesdePrimeiraVenda: number;
   sellThroughRate: number | null;
+  valorImobilizado: number | null;
   status: { label: string; color: string };
 };
 
@@ -24,6 +25,8 @@ type AggRow = {
   ultimaVenda: Date | null;
   dias: number;
   sellThroughRate: number | null;
+  valorImobilizado: number;
+  semCusto: boolean;
   status: { label: string; color: string };
 };
 
@@ -41,7 +44,11 @@ function ageStatus(dias: number): { label: string; color: string } {
   return { label: "Muito velho", color: "var(--status-critical)" };
 }
 
-export function EnvelhecimentoTable({ rows }: { rows: Row[] }) {
+function formatBRL(v: number) {
+  return v.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+}
+
+export function EnvelhecimentoTable({ rows, showFinancials }: { rows: Row[]; showFinancials: boolean }) {
   const [produto, setProduto] = useState("");
   const [status, setStatus] = useState("");
   const [colecoesSel, setColecoesSel] = useState<Set<string>>(new Set());
@@ -66,10 +73,14 @@ export function EnvelhecimentoTable({ rows }: { rows: Row[] }) {
           ultimaVenda: r.ultimaVenda,
           dias: r.diasDesdePrimeiraVenda,
           sellThroughRate: r.sellThroughRate,
+          valorImobilizado: r.valorImobilizado ?? 0,
+          semCusto: r.valorImobilizado == null,
           status: r.status,
         });
       } else {
         cur.estoque += r.quantidadeDisponivel;
+        cur.valorImobilizado += r.valorImobilizado ?? 0;
+        if (r.valorImobilizado == null) cur.semCusto = true;
         // menor data de 1ª venda → produto mais antigo no mercado
         if (r.primeiraVenda && (!cur.primeiraVenda || r.primeiraVenda < cur.primeiraVenda)) {
           cur.primeiraVenda = r.primeiraVenda;
@@ -154,6 +165,7 @@ export function EnvelhecimentoTable({ rows }: { rows: Row[] }) {
               <th className="px-4 py-2 font-medium">Dias desde 1ª venda</th>
               <th className="px-4 py-2 font-medium">Última venda</th>
               <th className="px-4 py-2 font-medium">Sell-through</th>
+              {showFinancials && <th className="px-4 py-2 font-medium">Valor imobilizado</th>}
               <th className="px-4 py-2 font-medium">Status</th>
             </tr>
             <tr className="border-b border-[var(--gridline)] bg-[var(--surface-1)]">
@@ -165,6 +177,7 @@ export function EnvelhecimentoTable({ rows }: { rows: Row[] }) {
               </th>
               <th className="px-4 py-1.5" colSpan={4}></th>
               <th className="px-4 py-1.5"></th>
+              {showFinancials && <th className="px-4 py-1.5"></th>}
               <th className="px-4 py-1.5">
                 <select className={selectClass} value={status} onChange={(e) => setStatus(e.target.value)}>
                   <option value="">Todos</option>
@@ -184,6 +197,12 @@ export function EnvelhecimentoTable({ rows }: { rows: Row[] }) {
                 <td className="px-4 py-2 tabular-nums">
                   {r.sellThroughRate !== null ? `${r.sellThroughRate.toFixed(0)}%` : "—"}
                 </td>
+                {showFinancials && (
+                  <td className="px-4 py-2 tabular-nums">
+                    {formatBRL(r.valorImobilizado)}
+                    {r.semCusto && <span className="ml-1 text-[var(--text-muted)]" title="Alguma loja deste produto não tem custo cadastrado">*</span>}
+                  </td>
+                )}
                 <td className="px-4 py-2">
                   <span className="flex items-center gap-1.5">
                     <span className="h-2 w-2 rounded-full" style={{ backgroundColor: r.status.color }} />
@@ -194,7 +213,7 @@ export function EnvelhecimentoTable({ rows }: { rows: Row[] }) {
             ))}
             {filtered.length === 0 && (
               <tr>
-                <td colSpan={7} className="px-4 py-6 text-center text-[var(--text-muted)]">
+                <td colSpan={showFinancials ? 8 : 7} className="px-4 py-6 text-center text-[var(--text-muted)]">
                   Nenhum item bate com esse filtro.
                 </td>
               </tr>

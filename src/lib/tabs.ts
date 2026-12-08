@@ -48,9 +48,10 @@ export type TabKey =
   | "analises-promocao"
   | "custo-familia"
   | "atacado-custo-familia"
-  | "black-friday";
+  | "black-friday"
+  | "qualidade-dados";
 
-export type TabGroup = "visao-geral" | "resumo-dia" | "vendas" | "estoque" | "atacado" | "clientes" | "marketing" | "pesquisa" | "lamina" | "performance" | "black-friday";
+export type TabGroup = "visao-geral" | "resumo-dia" | "vendas" | "estoque" | "atacado" | "clientes" | "marketing" | "pesquisa" | "lamina" | "performance" | "black-friday" | "qualidade-dados";
 
 export type TabEntry =
   // `parent` é opcional e só existe pra marcar uma tab como FILHA de outra tab do MESMO group,
@@ -155,6 +156,11 @@ export const TABS: TabEntry[] = [
 
   // back in nav
   { key: "marketing", label: "Marketing", href: "/dashboard/marketing", group: "marketing" },
+
+  // Central de qualidade de dados (missão "evolução completa do Radar", Pilar I, 2026-12) —
+  // histórico/tendência de sincronização por fonte, além da última tentativa já visível no
+  // dropdown do header (sync-status-indicator.tsx). Só leitura de SyncLog já existente.
+  { key: "qualidade-dados", label: "Qualidade de Dados", href: "/dashboard/qualidade-dados", group: "qualidade-dados" },
 ];
 
 export const GROUPS: { key: TabGroup; label: string; single?: boolean }[] = [
@@ -169,6 +175,7 @@ export const GROUPS: { key: TabGroup; label: string; single?: boolean }[] = [
   { key: "marketing", label: "Marketing" },
   { key: "pesquisa", label: "Pesquisa", single: true },
   { key: "performance", label: "Performance" },
+  { key: "qualidade-dados", label: "Qualidade de Dados", single: true },
 ];
 
 const BLOCKED_BY_DEFAULT_FOR_VENDEDOR: TabKey[] = [
@@ -185,6 +192,19 @@ const BLOCKED_BY_DEFAULT_FOR_VENDEDOR: TabKey[] = [
   // acesso à página); agora que a página gira em showFinancials, bloquear por padrão aqui também
   // (admin libera manualmente se quiser, mesmo padrão das outras).
   "analytics-site",
+  // Diagnóstico operacional de sync (histórico de falha por fonte) — mesmo padrão de Performance,
+  // não é dado relevante pro vendedor de loja física.
+  "qualidade-dados",
+  // Achado na auditoria "evolução completa" (2026-12-07): Mapa de Compras não tinha NENHUMA
+  // restrição de loja/marca/tabela — inconsistente com as telas-irmãs do mesmo menu
+  // (distribuicao-estoque/planejamento-estoque, que restringem por getStoreRestriction). Diferença
+  // real: as funções de métrica por trás do Mapa de Compras (getMapaDeComprasDetalhado,
+  // getVisaoConsolidadaCompras, compras-inteligencia.ts) são deliberadamente EMPRESA TODA — nem
+  // têm campo storeIds/marcas/tabelasPreco (decisão de produto, "quanto comprar" é sempre
+  // consolidado) — não dá pra "restringir por loja" sem reescrever o motor de recomendação de
+  // compra. Rodrigo confirmou (2026-12-07): bloquear por padrão, mesmo padrão de Performance/
+  // Black Friday/Analytics do Site/Qualidade de Dados — admin libera manualmente se quiser.
+  "mapa-compras",
 ];
 
 export function defaultAllowedTabs(role: Role): TabKey[] {

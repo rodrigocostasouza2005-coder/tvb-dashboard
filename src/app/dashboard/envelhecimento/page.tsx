@@ -1,6 +1,6 @@
 import { getSessionUser } from "@/lib/auth";
 import { getStockAging, getAllStores, getMarcas, getTabelasPreco, getDistinctColecoes } from "@/lib/metrics";
-import { getGrupoRestriction, getStoreRestriction, getTabelaPrecoRestrictionSemAtacado } from "@/lib/permissions";
+import { canSeeFinancials, getGrupoRestriction, getStoreRestriction, getTabelaPrecoRestrictionSemAtacado } from "@/lib/permissions";
 import { parseFilters, type RawSearchParams } from "@/lib/filters";
 import { requireTabAccess } from "@/lib/tabs";
 import { FilterBar } from "../filter-bar";
@@ -52,6 +52,14 @@ export default async function EnvelhecimentoPage({
   );
   const neverSoldCount = allRows.length - rows.length;
 
+  // Valor imobilizado agregado (unifica estoque parado + valor em R$ numa tela só, item #4 da
+  // matriz de priorização "evolução completa") — soma só as linhas com custo conhecido, nunca
+  // trata ausência de valorCusto como R$0.
+  const valorImobilizadoTotal = rows.reduce((s, r) => s + (r.valorImobilizado ?? 0), 0);
+  const semCustoCount = rows.filter((r) => r.valorImobilizado == null).length;
+  const showFinancials = canSeeFinancials(user);
+  const formatBRL = (v: number) => v.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+
   return (
     <div>
       <CollapsibleFilters defaultOpen={filtrosOpen}>
@@ -80,6 +88,13 @@ export default async function EnvelhecimentoPage({
           value={String(neverSoldCount)}
           status={neverSoldCount > 0 ? "warning" : "good"}
         />
+        {showFinancials && (
+          <StatTile
+            label="Valor imobilizado (com histórico de venda)"
+            value={formatBRL(valorImobilizadoTotal)}
+            subValue={semCustoCount > 0 ? `${semCustoCount} linha(s) sem custo cadastrado, não entram nesse total` : undefined}
+          />
+        )}
       </div>
       {neverSoldCount > 0 && (
         <p className="mb-3 text-xs text-[var(--text-muted)]">
@@ -104,7 +119,10 @@ export default async function EnvelhecimentoPage({
         </section>
       )}
 
-      <EnvelhecimentoTable rows={rows.map((r) => ({ ...r, status: ageStatus(r.diasDesdePrimeiraVenda) }))} />
+      <EnvelhecimentoTable
+        rows={rows.map((r) => ({ ...r, status: ageStatus(r.diasDesdePrimeiraVenda) }))}
+        showFinancials={showFinancials}
+      />
     </div>
   );
 }

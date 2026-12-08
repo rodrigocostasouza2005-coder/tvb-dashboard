@@ -227,7 +227,13 @@ function TabelaFollowUp({
               vendedorOriginal={f.vendedorOriginal}
               telefone={f.telefone}
               mensagem={mensagemFollowUp(f, templates)}
-              chave={String(f.dapicVendaId)}
+              // Correção 2026-12-07 (achado da auditoria "evolução completa"): dapicVendaId só é
+              // único JUNTO com storeId (@@unique([storeId, dapicVendaId, itemIndex]) em Sale) —
+              // sem o storeId aqui, marcar 1 follow-up como tratado podia esconder silenciosamente
+              // outro follow-up pendente de venda diferente do mesmo cliente (mesmo número de
+              // dapicVendaId em lojas diferentes). Validado contra o dev: 4 ocorrências reais da
+              // colisão em 28.375 combinações únicas.
+              chave={`${f.storeId}::${f.dapicVendaId}`}
               produtos={f.produtos.join(", ")}
               numeroNota={f.numeroNota}
               diasAtras={f.diasAtras}

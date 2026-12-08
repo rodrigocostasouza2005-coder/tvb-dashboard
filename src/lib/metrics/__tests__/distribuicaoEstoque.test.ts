@@ -477,6 +477,37 @@ describe("calcularMovimentacoes — direção CD/Site → Loja (abastecimento)",
     const { movimentacoes } = calcularMovimentacoes([leblon, cdSite], contextoMov());
     expect(movimentacoes.filter((m) => m.tipoMovimentacao === "cd_site_loja")).toHaveLength(0);
   });
+
+  // Item #3 da matriz de priorização "evolução completa" (Pilar II, 2026-12): a auditoria anterior
+  // só inferiu esse caso pela existência da categoria "manter" (689 casos reais no dev), sem um
+  // teste dedicado confirmando o caso negativo. Loja já com cobertura confortável (30 dias, nem
+  // ruptura/crítica nem excesso) NÃO pode receber abastecimento do CD, mesmo com o CD generosamente
+  // estocado.
+  //
+  // Achado real escrevendo este teste: `manter` NÃO é "toda posição tranquila aparece aqui" — só
+  // registra posições com EXCESSO/parado que foram avaliadas como possível ORIGEM de transferência
+  // e, no fim, mantidas (ver "MANTER pelas sobras que nenhuma direção consumiu", linha ~941). Uma
+  // loja "equilibrada" sem excesso e sem falta nunca é candidata a origem — não aparecer em
+  // `manter` nem em `movimentacoes` é o comportamento CORRETO (ausência real de ação, não um
+  // silêncio indevido), confirmado aqui com evidência, não só suposição.
+  it("NÃO recomenda abastecimento pra loja que já tem cobertura confortável, mesmo com CD/Site de sobra", () => {
+    const leblon = variante({
+      storeId: "leblon",
+      storeName: "Leblon",
+      estoqueAtual: 10,
+      vendasDias30: 10,
+      vendasDias90: 30,
+      velocidadeDiaria: 10 / 30,
+      coberturaDias: 30, // "equilibrado": entre COBERTURA_CRITICA_DIAS (7) e limiarExcessivo loja (60)
+    });
+    const cdSite = cd({ estoqueAtual: 500, vendasDias30: 10, vendasDias90: 30, velocidadeDiaria: 10 / 30, coberturaDias: 1500 });
+    const { movimentacoes, manter, necessidadesNaoAtendidas } = calcularMovimentacoes([leblon, cdSite], contextoMov());
+
+    expect(leblon.diagnostico).toBe("equilibrado"); // confirma a premissa do cenário
+    expect(movimentacoes.filter((m) => m.destinoPosicaoId === "leblon")).toHaveLength(0);
+    expect(manter.some((m) => m.posicaoId === "leblon")).toBe(false);
+    expect(necessidadesNaoAtendidas.some((n) => n.posicaoId === "leblon")).toBe(false);
+  });
 });
 
 describe("calcularMovimentacoes — direção Loja → CD/Site (recolhimento)", () => {
@@ -561,6 +592,25 @@ describe("calcularMovimentacoes — direção Loja → CD/Site (recolhimento)", 
     expect(manterCdSite.necessidadeReposicao).toBe(true);
     expect(manterCdSite.motivo.join(" ")).toContain("necessidade de reposição");
     expect(manterCdSite.motivo.join(" ")).toContain("Rio Sul");
+  });
+
+  // Regra de negócio explícita do Rodrigo (2026-12-04): grupo "Bola" nunca vende no site — não é
+  // ambiguidade "falta de demanda OU ruptura", é certeza de falta de demanda. Trava o oposto do
+  // teste anterior: mesmo cenário (CD/Site zerado, 0 venda no site), mas grupo "Bola" NUNCA deve
+  // ganhar necessidadeReposicao — cai no MANTER normal (sem venda no site) igual ao teste de
+  // "CD/Site com estoque disponível" acima.
+  it("grupo 'Bola' nunca vende no site → CD/Site zerado NÃO sinaliza necessidade de reposição (não é ambíguo)", () => {
+    const rioSul = variante({ storeId: "rio-sul", storeName: "Rio Sul", estoqueAtual: 12 });
+    const cdSiteZerado = cd({ estoqueAtual: 0, vendasDias30: 0, vendasDias90: 0, velocidadeDiaria: 0, coberturaDias: null });
+    const { movimentacoes, manter } = calcularMovimentacoes(
+      [rioSul, cdSiteZerado],
+      contextoMov({ grupo: "Bola", vendasSite90: 0, gradePorPosicao: { "rio-sul": grade(1, 3) } })
+    );
+    expect(movimentacoes.filter((m) => m.tipoMovimentacao === "loja_cd_site")).toHaveLength(0);
+    expect(manter.some((m) => m.necessidadeReposicao)).toBe(false);
+    const manterRioSul = manter.find((m) => m.posicaoNome === "Rio Sul")!;
+    expect(manterRioSul.necessidadeReposicao).toBeUndefined();
+    expect(manterRioSul.motivo.join(" ")).toContain("sem venda no site");
   });
 
   it("2 lojas com excesso do mesmo SKU e CD/Site zerado → UMA única necessidade de reposição, não duplicada por loja", () => {

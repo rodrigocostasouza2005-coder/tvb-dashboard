@@ -1,7 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import type { Prisma } from "@prisma/client";
 import { getVarejoPriceMap, resolveSellThrough } from "./estoque";
-import { stockWhere, type DashboardFilters } from "./core";
+import { stockWhere, saleWhere, type DashboardFilters } from "./core";
 import { getDescontoRecomendado, promotionRules } from "@/lib/promotion-rules";
 
 // "(sem grupo)" é sempre matéria-prima/insumo (etiqueta, zíper, tecido em rolo), nunca produto de
@@ -58,8 +58,21 @@ export async function getPromotionRows(filters: Pick<DashboardFilters, "storeIds
     ? stockRows
     : await prisma.stockSnapshot.findMany({ where: stockWhere({ grupoIn: filters.grupoIn }), select: { grupo: true, produto: true, colecao: true, quantidadeDisponivel: true } });
 
-  const [vendasEmpresa, producaoEmpresa] = await Promise.all([
+  // vendasEmpresa/devolucaoEmpresa/producaoEmpresa deliberadamente NÃO usam saleWhere()/
+  // returnWhere() (core.ts): essas 3 queries são SEMPRE empresa inteira, SEM filtro de data —
+  // sell-through aqui é o mesmo conceito "desde sempre" já usado em getStockVsSales/getStockAging
+  // (nunca muda com o período filtrado na tela), e saleWhere() exige from/to obrigatórios. Migrar
+  // pra saleWhere() introduziria um filtro de data que nunca existiu aqui — não é o mesmo caso do
+  // `where` manual de getPromotionResultadoReal abaixo, que já é por período.
+  const [vendasEmpresa, devolucaoEmpresa, producaoEmpresa] = await Promise.all([
     prisma.sale.groupBy({ by: ["grupo", "produto", "colecao"], where: { status: { not: "Cancelada" }, ...grupoWhere, ...SEM_MATERIA_PRIMA, colecao: { not: null } }, _sum: { quantidade: true } }),
+    // Bug real achado em 2026-12 (auditoria "evolução completa", item #11 da matriz): este era o
+    // ÚLTIMO lugar do Radar com sell-through "empresa inteira" ainda contando vendido BRUTO, sem
+    // descontar devolução — mesma classe de bug já corrigida em getStockVsSales/getStockAging/
+    // searchStockVsSalesComTamanhos (2026-11-26/28). Produto com devolução alta tinha sell-through
+    // inflado, puxando a recomendação de desconto pra baixo (parecia vender melhor do que vendia
+    // de verdade).
+    prisma.return.groupBy({ by: ["grupo", "produto", "colecao"], where: { status: { not: "Cancelada" }, ...grupoWhere, ...SEM_MATERIA_PRIMA, colecao: { not: null } }, _sum: { quantidade: true } }),
     prisma.productionOrder.groupBy({ by: ["grupo", "produto", "colecao"], where: { ...grupoWhere, ...SEM_MATERIA_PRIMA, colecao: { not: null } }, _sum: { quantidade: true } }),
   ]);
 
@@ -83,10 +96,18 @@ export async function getPromotionRows(filters: Pick<DashboardFilters, "storeIds
     estoqueEmpresaMap.set(k, (estoqueEmpresaMap.get(k) ?? 0) + r.quantidadeDisponivel);
   }
 
+  const devolucaoMap = new Map<string, number>();
+  for (const d of devolucaoEmpresa) {
+    const k = key3(d.grupo, d.produto, d.colecao as string);
+    devolucaoMap.set(k, (devolucaoMap.get(k) ?? 0) + (d._sum.quantidade ?? 0));
+  }
+
+  // Líquido de devolução, nunca negativo — mesmo padrão de getStockVsSales/getStockAging.
   const vendasMap = new Map<string, number>();
   for (const v of vendasEmpresa) {
     const k = key3(v.grupo, v.produto, v.colecao as string);
-    vendasMap.set(k, (vendasMap.get(k) ?? 0) + (v._sum.quantidade ?? 0));
+    const bruto = (vendasMap.get(k) ?? 0) + (v._sum.quantidade ?? 0);
+    vendasMap.set(k, Math.max(0, bruto - (devolucaoMap.get(k) ?? 0)));
   }
 
   const producaoMap = new Map<string, number>();
@@ -149,21 +170,33 @@ export async function getPromotionResultadoReal(params: {
   grupo?: string;
   produto?: string;
 }): Promise<PromotionResultadoReal> {
+  // Migrado pra saleWhere() (achado de arquitetura, missão "evolução completa", item #11): status
+  // != 'Cancelada'/saleDate/storeIds/grupoIn agora vêm da regra central (core.ts) — se a definição
+  // de "venda válida" mudar um dia, esta função acompanha automaticamente, sem precisar lembrar de
+  // atualizar aqui também. grupo/colecao/produto continuam como condições AND separadas (não
+  // substituem grupoIn — grupo singular pode coexistir com grupoIn, igual ao comportamento
+  // original, já que o comentário acima documenta que na prática só 1 dos 2 vem preenchido por vez).
   const conditions: Prisma.SaleWhereInput[] = [
-    { status: { not: "Cancelada" } },
-    { saleDate: { gte: params.from, lte: params.to } },
+    saleWhere({
+      from: params.from,
+      to: params.to,
+      storeIds: params.storeIds,
+      grupoIn: params.grupoIn,
+      colecaoIn: params.colecao ? [params.colecao] : undefined,
+    }),
     SEM_MATERIA_PRIMA,
   ];
-  if (params.storeIds !== undefined) conditions.push({ storeId: { in: params.storeIds } });
-  if (params.grupoIn) conditions.push({ grupo: { in: params.grupoIn } });
-  if (params.colecao) conditions.push({ colecao: params.colecao });
   if (params.grupo) conditions.push({ grupo: params.grupo });
   if (params.produto) conditions.push({ produto: params.produto });
 
   const where: Prisma.SaleWhereInput = { AND: conditions };
   const [agg, pedidosDistintos] = await Promise.all([
     prisma.sale.aggregate({ where, _sum: { valorTotalLiquido: true, quantidade: true } }),
-    prisma.sale.findMany({ where, select: { dapicVendaId: true }, distinct: ["dapicVendaId"] }),
+    // distinct por storeId+dapicVendaId: esse campo só é único JUNTO com storeId
+    // (@@unique([storeId, dapicVendaId, itemIndex]) em Sale) — sem storeIds no filtro (ou com mais
+    // de 1 loja), 2 pedidos de lojas diferentes com o mesmo número colapsavam em 1 (mesmo bug
+    // achado e corrigido em getAtacadoVendas, atacado.ts).
+    prisma.sale.findMany({ where, select: { storeId: true, dapicVendaId: true }, distinct: ["storeId", "dapicVendaId"] }),
   ]);
 
   return {

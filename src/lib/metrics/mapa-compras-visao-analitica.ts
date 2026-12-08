@@ -56,7 +56,6 @@ export type VisaoAnaliticaKpis = {
   estoqueDisponivel: number;
   estoqueIdeal: number;
   coberturaMediaDias: number | null;
-  valorEstimadoCompra: number;
   produtosEmRupturaCount: number; // conta CODS, não tamanhos agregados
 };
 
@@ -90,7 +89,7 @@ export async function getVisaoAnaliticaMapaCompras(filtro: VisaoAnaliticaFiltro 
   });
   if (stockRows.length === 0) {
     return {
-      kpis: { compraSugeridaTotal: 0, estoqueDisponivel: 0, estoqueIdeal: 0, coberturaMediaDias: null, valorEstimadoCompra: 0, produtosEmRupturaCount: 0 },
+      kpis: { compraSugeridaTotal: 0, estoqueDisponivel: 0, estoqueIdeal: 0, coberturaMediaDias: null, produtosEmRupturaCount: 0 },
       porTamanho: [],
       bestSellerVsNao: [],
       insights: ["Nenhum produto encontrado para este recorte de filtros."],
@@ -232,15 +231,13 @@ export async function getVisaoAnaliticaMapaCompras(filtro: VisaoAnaliticaFiltro 
   const velocidadeDiariaTotal = totalVendaLiquida / periodoDias;
   const coberturaMediaDias = velocidadeDiariaTotal > 0 ? Math.round((estoqueDisponivel / velocidadeDiariaTotal) * 10) / 10 : null;
 
-  // Valor estimado: preço de custo médio não está disponível nesta consulta (StockSnapshot tem
-  // valorCusto por loja, nem sempre preenchido) — expõe só quantidade aqui; a aba já tem
-  // "Resumo da Compra" (seção 5.7) reaproveitando getRecomendacoesBestSeller/Drop pro valor
-  // monetário real (ver visao-analitica-view.tsx), nunca um 2º cálculo divergente de preço.
-  const custoMedioRows = await prisma.stockSnapshot.aggregate({
-    where: { ...stockWhere, valorCusto: { not: null } },
-    _avg: { valorCusto: true },
-  });
-  const valorEstimadoCompra = compraSugeridaTotal * (custoMedioRows._avg.valorCusto ?? 0);
+  // Valor estimado em R$ NUNCA calculado aqui de propósito: preço de custo médio não está
+  // disponível nesta consulta (StockSnapshot tem valorCusto por loja, nem sempre preenchido) —
+  // expõe só quantidade aqui; a aba já tem "Resumo da Compra" (seção 5.7) reaproveitando
+  // getRecomendacoesBestSeller/Drop pro valor monetário real (ver visao-analitica-view.tsx), nunca
+  // um 2º cálculo divergente de preço. Achado 2026-12-07 (varredura sistemática): havia um campo
+  // `valorEstimadoCompra` morto aqui (calculado com custo médio ?? 0 — silenciosamente R$0 quando
+  // nenhum SKU do recorte tem custo cadastrado — e nunca lido por nenhuma tela); removido.
 
   const produtosEmRupturaCount = cods.filter((cod) => {
     if (!codsNoFiltroBs.has(cod)) return false;
@@ -254,7 +251,7 @@ export async function getVisaoAnaliticaMapaCompras(filtro: VisaoAnaliticaFiltro 
   const insights = construirInsights({ porTamanho, nomeEscopo: gruposNoRecorte.length === 1 ? gruposNoRecorte[0] : "o catálogo filtrado" });
 
   return {
-    kpis: { compraSugeridaTotal, estoqueDisponivel, estoqueIdeal: estoqueIdealTotal, coberturaMediaDias, valorEstimadoCompra, produtosEmRupturaCount },
+    kpis: { compraSugeridaTotal, estoqueDisponivel, estoqueIdeal: estoqueIdealTotal, coberturaMediaDias, produtosEmRupturaCount },
     porTamanho,
     bestSellerVsNao,
     insights,

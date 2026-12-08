@@ -127,7 +127,11 @@ export async function GET(request: NextRequest) {
         r.quantidadeDisponivel,
         r.mediaVendaSemanal,
         r.falta,
-        r.semGiroNoPeriodo ? "Sem venda em 8 semanas (usou o mínimo)" : "Vende mais que o estoque, no ritmo médio",
+        r.semGiroNoPeriodo
+          ? "Sem venda em 8 semanas (usou o mínimo)"
+          : r.diasComDado < 56
+          ? `Vende mais que o estoque — média baseada em só ${r.diasComDado} dia(s) de histórico (coleção/produto novo)`
+          : "Vende mais que o estoque, no ritmo médio",
         r.origemSugerida,
         r.estoqueNaOrigem,
       ]);

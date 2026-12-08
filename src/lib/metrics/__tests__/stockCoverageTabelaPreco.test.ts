@@ -5,6 +5,11 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 // assimetria é intencional e documentada no código, não um bug pendente. Este teste trava que o
 // comportamento documentado continua sendo o implementado (se alguém "corrigir" sem querer
 // filtrando o estoque também, ou destravar o filtro de vendas, este teste denuncia a mudança).
+//
+// Correção 2026-12-07 (varredura sistemática pelo padrão descoberto na auditoria "evolução
+// completa"): o filtro de tabelaPreco no lado de Sale era ESTRITO, sem o OR-com-null que
+// saleWhere() exige (null = dado ainda não inferido, nunca "tabela proibida") — a assimetria
+// documentada acima (estoque nunca filtra) continua intacta, só o formato do filtro em Sale mudou.
 
 const stockSnapshotFindMany = vi.fn();
 const saleGroupBy = vi.fn();
@@ -27,11 +32,13 @@ beforeEach(() => {
 });
 
 describe("getStockCoverage — tabelasPreco filtra só o denominador (vendas), nunca o numerador (estoque)", () => {
-  it("where de sale.groupBy inclui tabelaPreco quando o filtro é fornecido", async () => {
+  it("where de sale.groupBy inclui tabelaPreco (com OR-com-null) quando o filtro é fornecido", async () => {
     const { getStockCoverage } = await import("../estoque");
     await getStockCoverage({ storeIds: undefined, grupoIn: undefined, tabelasPreco: ["VAREJO"] });
 
-    expect(saleGroupBy.mock.calls[0][0].where).toMatchObject({ tabelaPreco: { in: ["VAREJO"] } });
+    expect(saleGroupBy.mock.calls[0][0].where.OR).toEqual(
+      expect.arrayContaining([{ tabelaPreco: { in: ["VAREJO"] } }, { tabelaPreco: null }])
+    );
   });
 
   it("stockSnapshot.findMany nunca recebe where.tabelaPreco (StockSnapshot não tem essa coluna)", async () => {

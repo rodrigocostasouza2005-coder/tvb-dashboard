@@ -54,6 +54,7 @@ function bsRow(over: Partial<RecomendacaoBestSellerPorProduto>): RecomendacaoBes
     recebimentosUtilizaveis: 0,
     quantidadeSugerida: 40,
     valorEstimado: 400,
+    valorEstoqueAtual: 100,
     confiavel: true,
     premissas: [],
     avisos: [],

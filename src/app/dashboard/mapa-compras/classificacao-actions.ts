@@ -10,6 +10,8 @@ import {
   setOrcamentoTotalPlanejado,
   registrarDecisaoCompra,
   atualizarEstoqueMinimoManual,
+  codEhBestSeller,
+  getColecaoDoCod,
 } from "@/lib/metrics";
 
 // Mesma regra de permissão de updateCoberturaMetaAction/updateCrescimentoAction em actions.ts —
@@ -284,4 +286,31 @@ export async function atualizarEstoqueMinimoManualAction(formData: FormData) {
   // formulário (MinimoManualForm) passou a ser embutido também ali — revalida essa rota também,
   // nunca um action paralelo só pra esse novo ponto de uso.
   revalidatePath("/dashboard/planejamento-estoque");
+}
+
+// Mesma operação de atualizarEstoqueMinimoManualAction acima, mas com um gate a mais: só aceita o
+// cod se a coleção real dele (StockSnapshot, nunca ClassificacaoProduto — ver getColecaoDoCod) for
+// BESTSELLER. Pedido do Rodrigo (2026-12-03): a aba Estoque Mínimo Manual virou exclusiva de Best
+// Seller, e a proteção não pode ser só visual (a listagem já vem filtrada) — precisa barrar também
+// uma tentativa de gravar mínimo de um cod que não é Best Seller através DESSA aba.
+//
+// Deliberadamente uma action SEPARADA, não um parâmetro a mais na original: a original continua
+// usada sem restrição em planejamento-estoque/aba-reposicao.tsx e reposicao-bestseller.tsx (pedido
+// explícito: não mexer nas outras abas nem na regra geral de estoque mínimo). Só o form desta aba
+// (produtos-table.tsx) usa esta versão.
+export async function atualizarEstoqueMinimoManualBestSellerAction(formData: FormData) {
+  const user = await requireGestao();
+
+  const cod = String(formData.get("cod") ?? "").trim();
+  if (!cod) return;
+
+  const colecao = await getColecaoDoCod(cod);
+  if (!codEhBestSeller(colecao)) {
+    throw new Error(`Estoque Mínimo Manual · Best Seller só permite alterar SKU classificado como Best Seller (cod ${cod} não é).`);
+  }
+
+  const valor = parseIntOrNull(formData.get("valor"));
+  await atualizarEstoqueMinimoManual(cod, valor, user.email ?? undefined);
+
+  revalidatePath("/dashboard/estoque-minimo-manual");
 }

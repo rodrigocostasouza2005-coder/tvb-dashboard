@@ -89,6 +89,11 @@ export async function buildCustoFamiliaViewModel(filters: DashboardFilters, cana
       unidadesLiquidas,
       estoqueAtual: estoque?.quantidade ?? 0,
       valorEstoqueCusto: estoque?.valorCusto ?? 0,
+      // Achado 2026-12-07 (varredura sistemática, princípio "nunca trate custo ausente como 0
+      // silenciosamente"): mesmo princípio de unidadesSemCusto (CMV) abaixo, agora também pro
+      // valor de estoque a custo — SKU com estoque mas sem valorCusto cadastrado contribui 0 pro
+      // total, sem isso não tinha como saber que o número estava incompleto.
+      estoqueSemCustoCount: estoque?.semCustoCount ?? 0,
       custoPorPeca,
       precoMedio,
       sellThrough,

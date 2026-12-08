@@ -8,17 +8,15 @@ import {
   getStores,
   getMarcas,
   getTabelasPreco,
-  getHistoricoEstoquePorCanal,
 } from "@/lib/metrics";
 import { getGrupoRestriction, getStoreRestriction, getMarcaRestriction, getTabelaPrecoRestrictionSemAtacado } from "@/lib/permissions";
-import { parseFilters, toArray, type RawSearchParams } from "@/lib/filters";
+import { parseFilters, toArray, toDateInputValue, type RawSearchParams } from "@/lib/filters";
 import { requireTabAccess } from "@/lib/tabs";
 import { FilterBar } from "../filter-bar";
 import { CollapsibleFilters } from "../collapsible-filters";
 import { StatTile } from "../stat-tile";
 import { EstoqueVendasDinamico } from "./estoque-vendas-dinamico";
 import { MultiSelectFilter } from "./multi-select-filter";
-import { HistoricoEstoqueChart } from "../historico-estoque-chart";
 
 export default async function EstoquePage({
   searchParams,
@@ -53,7 +51,7 @@ export default async function EstoquePage({
     tamanhoIn: tamanhoSelecionado.length > 0 ? tamanhoSelecionado : undefined,
   };
 
-  const [rows, totalEstoque, stores, marcas, tabelasPreco, todosGrupos, todosTamanhos, todasColecoes, historicoEstoque] = await Promise.all([
+  const [rows, totalEstoque, stores, marcas, tabelasPreco, todosGrupos, todosTamanhos, todasColecoes] = await Promise.all([
     getStockVsSalesCombinado(filters),
     getTotalStock({ storeIds: filters.storeIds, grupoIn: filters.grupoIn, tamanhoIn: filters.tamanhoIn, colecaoIn: filters.colecaoIn }),
     getStores(allowedStores),
@@ -62,10 +60,21 @@ export default async function EstoquePage({
     getDistinctGrupos(),
     getDistinctTamanhos(),
     getDistinctColecoes(),
-    getHistoricoEstoquePorCanal({ grupoIn: filters.grupoIn }),
   ]);
   const totalVendido = rows.reduce((sum, r) => sum + r.unitsSold, 0);
   const opcoesGrupo = grupoPermitido ? todosGrupos.filter((g) => grupoPermitido.includes(g)) : todosGrupos;
+
+  // Exportação Excel (Pilar VI, item #9 da matriz "evolução completa") — mesmos filtros exatos
+  // da tela (grupo/tamanho via MultiSelectFilter, loja/marca/tabelaPreco/coleção/data via FilterBar).
+  const exportParams = new URLSearchParams();
+  for (const g of grupoSelecionado) exportParams.append("grupo", g);
+  for (const t of tamanhoSelecionado) exportParams.append("tamanho", t);
+  for (const id of filters.storeIds ?? []) exportParams.append("store", id);
+  for (const m of filters.marcas ?? []) exportParams.append("marca", m);
+  for (const tp of filters.tabelasPreco ?? []) exportParams.append("tabelaPreco", tp);
+  for (const c of filters.colecaoIn ?? []) exportParams.append("colecao", c);
+  exportParams.set("from", toDateInputValue(filters.from));
+  exportParams.set("to", toDateInputValue(filters.to));
 
   return (
     <div>
@@ -91,8 +100,13 @@ export default async function EstoquePage({
         <StatTile label="Vendido no período (líquido) (total)" value={totalVendido.toLocaleString("pt-BR")} />
       </section>
 
-      <div className="mb-6">
-        <HistoricoEstoqueChart resultado={historicoEstoque} />
+      <div className="mb-4 flex justify-end">
+        <a
+          href={`/api/export/estoque?${exportParams.toString()}`}
+          className="rounded-md border border-[var(--border)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--page-plane)]"
+        >
+          Exportar Excel
+        </a>
       </div>
 
       <EstoqueVendasDinamico rows={rows} />

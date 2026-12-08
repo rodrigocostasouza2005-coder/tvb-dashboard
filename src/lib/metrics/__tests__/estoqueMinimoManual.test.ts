@@ -28,6 +28,8 @@ vi.mock("../compras-inteligencia", () => ({
   getClassificacaoPorCods: (...a: unknown[]) => getClassificacaoPorCods(...a),
 }));
 
+const stockSnapshotFindFirst = vi.fn();
+
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     estoqueMinimoManual: {
@@ -37,6 +39,7 @@ vi.mock("@/lib/prisma", () => ({
     },
     estoqueMinimoManualHistorico: { create: (...a: unknown[]) => estoqueMinimoManualHistoricoCreate(...a) },
     productionOrder: { findMany: (...a: unknown[]) => productionOrderFindMany(...a) },
+    stockSnapshot: { findFirst: (...a: unknown[]) => stockSnapshotFindFirst(...a) },
   },
 }));
 
@@ -86,6 +89,38 @@ beforeEach(() => {
   estoqueMinimoManualFindUnique.mockReset().mockResolvedValue(null);
   estoqueMinimoManualUpsert.mockReset();
   estoqueMinimoManualHistoricoCreate.mockReset();
+  stockSnapshotFindFirst.mockReset().mockResolvedValue(null);
+});
+
+// Gate de escrita da aba Estoque Mínimo Manual · Best Seller (pedido do Rodrigo, 2026-12-03) —
+// ver uso em classificacao-actions.ts (atualizarEstoqueMinimoManualBestSellerAction).
+describe("codEhBestSeller (pura)", () => {
+  it("true só quando colecao é exatamente BESTSELLER", async () => {
+    const { codEhBestSeller } = await import("../estoque-minimo-manual");
+    expect(codEhBestSeller("BESTSELLER")).toBe(true);
+  });
+
+  it("false pra qualquer outra coleção, incluindo null e string parecida", async () => {
+    const { codEhBestSeller } = await import("../estoque-minimo-manual");
+    expect(codEhBestSeller(null)).toBe(false);
+    expect(codEhBestSeller("Drop1 Inverno.26")).toBe(false);
+    expect(codEhBestSeller("bestseller")).toBe(false); // case-sensitive, mesmo valor exato do DAPIC
+  });
+});
+
+describe("getColecaoDoCod (camada de dado)", () => {
+  it("devolve a colecao do StockSnapshot do cod", async () => {
+    stockSnapshotFindFirst.mockResolvedValue({ colecao: "BESTSELLER" });
+    const { getColecaoDoCod } = await import("../estoque-minimo-manual");
+    expect(await getColecaoDoCod("COD-1")).toBe("BESTSELLER");
+    expect(stockSnapshotFindFirst).toHaveBeenCalledWith({ where: { cod: "COD-1" }, select: { colecao: true } });
+  });
+
+  it("devolve null quando o cod não tem nenhuma linha em StockSnapshot", async () => {
+    stockSnapshotFindFirst.mockResolvedValue(null);
+    const { getColecaoDoCod } = await import("../estoque-minimo-manual");
+    expect(await getColecaoDoCod("COD-FANTASMA")).toBeNull();
+  });
 });
 
 describe("calcularNivelAlertaMinimoManual (pura)", () => {
@@ -340,5 +375,71 @@ describe("atualizarEstoqueMinimoManual", () => {
     expect(estoqueMinimoManualHistoricoCreate).toHaveBeenCalledWith({
       data: { estoqueMinimoManualId: "id-1", valorAnterior: 35, valorNovo: null, alteradoPor: "rodrigo@tvb.com" },
     });
+  });
+});
+
+// Alerta estruturado (missão "evolução completa", Pilar IV, item #10 da matriz de priorização,
+// 2026-12) — "problema + evidência + impacto + recomendação" em vez de badge solto sem contexto.
+describe("construirAlertaEstoqueMinimo", () => {
+  function itemBase(overrides: Partial<import("../estoque-minimo-manual").ItemMinimoManual> = {}) {
+    return {
+      cod: "COD-1",
+      produto: "Classic Azul",
+      grupo: "Camisetas",
+      cor: "Azul",
+      tamanho: "M",
+      tipoCompra: null,
+      minimoDefinido: 50,
+      estoqueConsolidado: 30,
+      diferenca: -20,
+      percentualCobertura: 60,
+      velocidadeDiariaConsolidada: 2,
+      tempoMedioProducaoDias: 10,
+      diasAteCruzarMinimo: 5,
+      nivelAlerta: "CRITICO" as const,
+      porLoja: [],
+      ...overrides,
+    };
+  }
+
+  it("null para NORMAL e SEM_MINIMO_DEFINIDO — não é alerta, nada a reportar", async () => {
+    const { construirAlertaEstoqueMinimo } = await import("../estoque-minimo-manual");
+    expect(construirAlertaEstoqueMinimo(itemBase({ nivelAlerta: "NORMAL" }))).toBeNull();
+    expect(construirAlertaEstoqueMinimo(itemBase({ nivelAlerta: "SEM_MINIMO_DEFINIDO" }))).toBeNull();
+  });
+
+  it("CRITICO: problema/evidência/impacto/recomendação preenchidos com os números reais do item", async () => {
+    const { construirAlertaEstoqueMinimo } = await import("../estoque-minimo-manual");
+    const alerta = construirAlertaEstoqueMinimo(
+      itemBase({ nivelAlerta: "CRITICO", estoqueConsolidado: 30, minimoDefinido: 50 })
+    );
+
+    expect(alerta?.severidade).toBe("critical");
+    expect(alerta?.problema).toContain("Classic Azul");
+    expect(alerta?.evidencia.join(" ")).toContain("30 un.");
+    expect(alerta?.evidencia.join(" ")).toContain("50 un.");
+    expect(alerta?.impacto).toContain("20 un."); // faltante = 50-30
+    expect(alerta?.recomendacao).toMatch(/urgente/i);
+    expect(alerta?.href).toBe(`/dashboard/estoque-minimo-manual?busca=${encodeURIComponent("Classic Azul")}`);
+  });
+
+  it("ATENCAO: impacto cita os dias até cruzar o mínimo e o tempo médio de produção", async () => {
+    const { construirAlertaEstoqueMinimo } = await import("../estoque-minimo-manual");
+    const alerta = construirAlertaEstoqueMinimo(
+      itemBase({ nivelAlerta: "ATENCAO", diasAteCruzarMinimo: 5, tempoMedioProducaoDias: 10 })
+    );
+
+    expect(alerta?.severidade).toBe("warning");
+    expect(alerta?.impacto).toContain("5 dia");
+    expect(alerta?.impacto).toContain("10 dia");
+  });
+
+  it("ATENCAO sem tempoMedioProducaoDias/diasAteCruzarMinimo: avisa que a projeção está indisponível, nunca inventa número", async () => {
+    const { construirAlertaEstoqueMinimo } = await import("../estoque-minimo-manual");
+    const alerta = construirAlertaEstoqueMinimo(
+      itemBase({ nivelAlerta: "ATENCAO", diasAteCruzarMinimo: null, tempoMedioProducaoDias: null })
+    );
+
+    expect(alerta?.impacto).toMatch(/indisponível/i);
   });
 });

@@ -13,6 +13,9 @@ import {
   getLastSyncs,
   getNovosERecorrentesClientes,
   getVariacaoReceitaLiquidaPorGrupo,
+  getVisaoConsolidadaCompras,
+  getMonthlySnapshotKpi,
+  getVisaoGeralDistribuicao,
 } from "@/lib/metrics";
 import {
   canSeeFinancials,
@@ -73,7 +76,7 @@ export default async function OverviewPage({
     grupoIn,
   };
   const dimension = parseDimension(rawParams);
-  const [kpi, salesByDimension, salesByColecao, salesByDayPerColecao, salesByDay, salesByDayPerStore, stores, marcas, tabelasPreco, colecoes, syncs, clientesNovosRecorrentes, variacaoGrupo] =
+  const [kpi, salesByDimension, salesByColecao, salesByDayPerColecao, salesByDay, salesByDayPerStore, stores, marcas, tabelasPreco, colecoes, syncs, clientesNovosRecorrentes, variacaoGrupo, visaoCompras, kpiPedidos, visaoDistribuicao] =
     await Promise.all([
       getKpiSummary(filters),
       getSalesByDimension(filters, dimension),
@@ -88,12 +91,41 @@ export default async function OverviewPage({
       getLastSyncs(),
       getNovosERecorrentesClientes(filters),
       getVariacaoReceitaLiquidaPorGrupo(filters),
+      // Capital imobilizado (Best Seller + Drop já classificados) — pedido de governança/BI
+      // (missão "evolução completa", Pilar III, 2026-12). Deliberadamente NÃO exibido no Mapa de
+      // Compras: Rodrigo pediu (2026-11-29) pra tirar todo valor financeiro daquela tela, foco só
+      // em quantidade física — a Visão Geral já mostra outros R$ (receita, devolução), então é o
+      // lugar coerente pra esse indicador.
+      getVisaoConsolidadaCompras({ grupoIn }),
+      // Ticket médio (Pilar IV, item #3 da matriz de priorização) — reaproveita
+      // getMonthlySnapshotKpi (já usado/testado na Lâmina Mensal, conta PEDIDO distinto via
+      // storeId+dapicVendaId, não linha de item).
+      //
+      // Achado real (2026-12, revisão do Rodrigo no Preview): a Visão Geral usa
+      // allowedTabelasPreco = getTabelaPrecoRestrictionSemAtacado(user) — ou seja, "Tabela
+      // atacado" já é excluída de TODOS os números desta página por regra estabelecida (atacado
+      // fica isolado na própria aba, nunca misturado no resto do Radar). Isso significa que
+      // "participação por canal B2B/B2C" aqui SEMPRE mostraria Atacado=0%, não por falta de venda
+      // real, mas porque o filtro de base já removeu esse dado antes de qualquer classificação de
+      // canal rodar — métrica estruturalmente enganosa, removida. canal="todos" (não mais
+      // b2b+b2c separados) é o número certo pra ticket médio nesse escopo.
+      getMonthlySnapshotKpi(filters, "todos"),
+      // Ruptura silenciosa (Pilar II, item #5 da matriz) — produto com estoque, mas faltando
+      // tamanho que vendeu nos últimos 90 dias. Hoje só aparecia dentro da aba Inteligência de
+      // Distribuição; expor aqui também pra não depender de abrir aquela tela pra notar o risco.
+      // Mesmo motor (cacheado, 15min) — não duplica cálculo.
+      getVisaoGeralDistribuicao({ grupoIn, storeIdsPermitidas: allowedStores }),
     ]);
 
   const showFinancials = canSeeFinancials(user);
   const top10 = salesByDimension.slice(0, 10);
   const dimensionLabel = dimension === "produto" ? "Produto" : dimension === "tamanho" ? "Tamanho" : "Grupo";
   const top10Colecao = salesByColecao.slice(0, 10);
+
+  // Ticket médio usa receita BRUTA / pedidos, nunca líquida — mesma regra documentada em
+  // lamina-mensal/page.tsx (devolução do mês pode ser de pedido de mês anterior, dividir líquida
+  // pelo nº de pedidos deste período puxaria o ticket pra baixo sem relação real).
+  const ticketMedio = kpiPedidos.orderCount > 0 ? kpiPedidos.revenueBruta / kpiPedidos.orderCount : null;
 
   return (
     <div>
@@ -109,33 +141,84 @@ export default async function OverviewPage({
         />
       </CollapsibleFilters>
 
-      <section className="mb-6 grid grid-cols-2 gap-4 sm:grid-cols-4">
-        <StatTile label="Unidades vendidas (brutas)" value={kpi.unitsSold.toLocaleString("pt-BR")} />
-        {showFinancials && <StatTile label="Receita bruta" value={formatBRL(kpi.revenue)} />}
-        {showFinancials && (
+      {/* Reorganizado em grupos com hierarquia (achado do Rodrigo, 2026-12): os KPIs novos
+          (ticket médio, canal, capital imobilizado, ruptura silenciosa) viraram um grid só com
+          tudo misturado — cada grupo abaixo é uma pergunta diferente ("como vendemos" / "pra
+          quem" / "quem comprou" / "o que temos de estoque"), não uma lista plana de números. */}
+      <section className="mb-6">
+        <h2 className="mb-2 text-xs font-medium uppercase tracking-wide text-[var(--text-muted)]">Vendas</h2>
+        <div className="grid grid-cols-2 gap-4 sm:grid-cols-5">
+          <StatTile label="Unidades vendidas (brutas)" value={kpi.unitsSold.toLocaleString("pt-BR")} />
+          {showFinancials && <StatTile label="Receita bruta" value={formatBRL(kpi.revenue)} />}
+          {showFinancials && (
+            <StatTile
+              label="Receita líquida"
+              value={formatBRL(kpi.revenue - kpi.valueReturned)}
+              subValue={`devoluções: ${formatBRL(kpi.valueReturned)}`}
+            />
+          )}
+          {showFinancials && ticketMedio != null && (
+            <StatTile label="Ticket médio" value={formatBRL(ticketMedio)} subValue={`${kpiPedidos.orderCount.toLocaleString("pt-BR")} pedidos`} />
+          )}
           <StatTile
-            label="Receita líquida"
-            value={formatBRL(kpi.revenue - kpi.valueReturned)}
-            subValue={`devoluções: ${formatBRL(kpi.valueReturned)}`}
+            label="Devoluções"
+            value={kpi.unitsReturned.toLocaleString("pt-BR")}
+            subValue={showFinancials ? formatBRL(kpi.valueReturned) : undefined}
+            trend={kpi.unitsReturned > 0 ? "down" : undefined}
           />
-        )}
-        <StatTile label="Estoque atual" value={kpi.currentStock.toLocaleString("pt-BR")} />
-        <StatTile
-          label="Devoluções"
-          value={kpi.unitsReturned.toLocaleString("pt-BR")}
-          subValue={showFinancials ? formatBRL(kpi.valueReturned) : undefined}
-          trend={kpi.unitsReturned > 0 ? "down" : undefined}
-        />
-        <StatTile
-          label="Clientes novos"
-          value={clientesNovosRecorrentes.novos.toLocaleString("pt-BR")}
-          trend={clientesNovosRecorrentes.novos > 0 ? "up" : undefined}
-        />
-        <StatTile
-          label="Clientes recorrentes"
-          value={clientesNovosRecorrentes.recorrentes.toLocaleString("pt-BR")}
-          trend={clientesNovosRecorrentes.recorrentes > 0 ? "up" : undefined}
-        />
+        </div>
+      </section>
+
+
+      <section className="mb-6">
+        <h2 className="mb-2 text-xs font-medium uppercase tracking-wide text-[var(--text-muted)]">Estoque</h2>
+        <div className="grid grid-cols-2 gap-4 sm:grid-cols-5">
+          <StatTile label="Estoque atual" value={kpi.currentStock.toLocaleString("pt-BR")} />
+          {showFinancials && (
+            <StatTile
+              label="Capital imobilizado (Best Seller + Drop)"
+              value={formatBRL(visaoCompras.capitalImobilizadoTotal)}
+              subValue={[
+                visaoCompras.skusSemCustoCount > 0
+                  ? `${visaoCompras.skusSemCustoCount} SKU(s) sem custo cadastrado, não entram nesse total`
+                  : null,
+                // Empresa toda por design (mesmo comportamento do Mapa de Compras) — avisa aqui
+                // porque o card ao lado (Estoque atual) responde a loja/marca/tabela normalmente,
+                // e sem o aviso parece bug quando o filtro muda e o número não acompanha.
+                "Empresa toda — não filtra por loja/marca/tabela de preço",
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            />
+          )}
+          <a href="/dashboard/distribuicao-estoque" className="block">
+            <StatTile
+              label="Ruptura silenciosa"
+              value={visaoDistribuicao.produtosGradeIncompleta.toLocaleString("pt-BR")}
+              // Filtra por loja, mas não por marca/tabela de preço (limitação herdada de
+              // Distribuição — ComparacaoFiltro não tem esses campos) — avisa pra não parecer bug
+              // quando só esses 2 filtros mudam e o número não acompanha.
+              subValue="produtos com tamanho vendido nos últimos 90 dias e 0 em estoque — ver Distribuição. Filtra por loja; não filtra por marca/tabela de preço"
+              status={visaoDistribuicao.produtosGradeIncompleta > 0 ? "warning" : "good"}
+            />
+          </a>
+        </div>
+      </section>
+
+      <section className="mb-6">
+        <h2 className="mb-2 text-xs font-medium uppercase tracking-wide text-[var(--text-muted)]">Clientes</h2>
+        <div className="grid grid-cols-2 gap-4 sm:grid-cols-5">
+          <StatTile
+            label="Clientes novos"
+            value={clientesNovosRecorrentes.novos.toLocaleString("pt-BR")}
+            trend={clientesNovosRecorrentes.novos > 0 ? "up" : undefined}
+          />
+          <StatTile
+            label="Clientes recorrentes"
+            value={clientesNovosRecorrentes.recorrentes.toLocaleString("pt-BR")}
+            trend={clientesNovosRecorrentes.recorrentes > 0 ? "up" : undefined}
+          />
+        </div>
       </section>
 
       <section className="mb-6 rounded-lg border border-[var(--border)] bg-[var(--surface-1)] shadow-[0_1px_2px_rgba(0,0,0,0.04)] p-4">

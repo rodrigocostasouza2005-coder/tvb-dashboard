@@ -167,8 +167,8 @@ describe("getStatusPorNomeConjunto / getStatusPorNomeAnuncio — colisão de nom
   it("dois CONJUNTOS com o mesmo nome, um ACTIVE e outro PAUSED — status reportado é ativo (nenhuma veiculação real é escondida)", async () => {
     findUnique.mockResolvedValue({
       data: [
-        { id: "id1", name: "Conjunto X", status: "PAUSED" },
-        { id: "id2", name: "Conjunto X", status: "ACTIVE" },
+        { id: "id1", name: "Conjunto X", status: "PAUSED", effective_status: "PAUSED" },
+        { id: "id2", name: "Conjunto X", status: "ACTIVE", effective_status: "ACTIVE" },
       ],
       updatedAt: new Date(),
     });
@@ -182,8 +182,8 @@ describe("getStatusPorNomeConjunto / getStatusPorNomeAnuncio — colisão de nom
   it("dois ANÚNCIOS com o mesmo nome, ambos PAUSED — status reportado é pausado (não inventa ativo)", async () => {
     findUnique.mockResolvedValue({
       data: [
-        { id: "id1", name: "Anúncio Y", status: "PAUSED" },
-        { id: "id2", name: "Anúncio Y", status: "PAUSED" },
+        { id: "id1", name: "Anúncio Y", status: "PAUSED", effective_status: "PAUSED" },
+        { id: "id2", name: "Anúncio Y", status: "PAUSED", effective_status: "PAUSED" },
       ],
       updatedAt: new Date(),
     });
@@ -522,8 +522,8 @@ describe("getStatusPorNomeConjunto / getFotosPorNomeConjunto — dois conjuntos 
       if (where.clientLabel === "meta-ads-adsets-raw") {
         return Promise.resolve({
           data: [
-            { id: "adset-1", name: "BOHO Conjunto", status: "ACTIVE" },
-            { id: "adset-2", name: "BOHO Conjunto", status: "PAUSED" },
+            { id: "adset-1", name: "BOHO Conjunto", status: "ACTIVE", effective_status: "ACTIVE" },
+            { id: "adset-2", name: "BOHO Conjunto", status: "PAUSED", effective_status: "PAUSED" },
           ],
           updatedAt: new Date(),
         });
@@ -790,7 +790,10 @@ describe("TTL do cache da lista crua é decoupled entre 'ativo' (gateia visibili
     const result = await getStatusPorNomeConjunto(mockPrisma(), ["Conjunto X"]);
 
     expect(fetchMock).not.toHaveBeenCalled(); // 20min < 12h -> usou o cache, não bateu na API
-    expect(result.get("Conjunto X")).toBe(true); // `status` (não effective_status) do cache: ACTIVE
+    // Correção 2026-12-05: usa effective_status, não só `status` — PAUSED aqui significa que a
+    // campanha/adset pai está pausada mesmo com o toggle próprio "ligado" (status=ACTIVE), então o
+    // selo correto é "não ativo", mesmo vindo do cache fresco de 20min.
+    expect(result.get("Conjunto X")).toBe(false);
   });
 });
 
