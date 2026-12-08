@@ -584,7 +584,7 @@ export async function getReplenishment(filters: Pick<DashboardFilters, "storeIds
   // Mesma exclusão de propósito já aplicada ao CD acima, não uma segunda forma de filtrar loja.
   const atacadoStore = allStores.find((s) => s.code === "ATACADO") ?? null;
 
-  return stock
+  const linhas = stock
     .map((s) => {
       // Regra manual do Rodrigo ganha do estoqueMinimo que vem do DAPIC.
       const estoqueMinimo = matchMinimumRule(minimumRules, s) ?? s.estoqueMinimo;
@@ -601,9 +601,6 @@ export async function getReplenishment(filters: Pick<DashboardFilters, "storeIds
     )
     .map((s) => {
       const estoqueNaOrigem = cdStockByCod.get(s.cod) ?? 0;
-      // Nunca zera o CD (pedido do Rodrigo em 2026-09-15) — o teto é o estoque do CD menos 1,
-      // não o estoque do CD inteiro, então sempre sobra pelo menos 1 unidade lá.
-      const tetoSemZerarCD = Math.max(estoqueNaOrigem - 1, 0);
       return {
         storeId: s.storeId,
         // cod = SKU exato (produto+cor+tamanho), exposto pra permitir cruzar esta linha com outros
@@ -617,11 +614,59 @@ export async function getReplenishment(filters: Pick<DashboardFilters, "storeIds
         tamanho: s.tamanho,
         quantidadeDisponivel: s.quantidadeDisponivel,
         estoqueMinimo: s.estoqueMinimo as number,
-        falta: Math.min((s.estoqueMinimo as number) - s.quantidadeDisponivel, tetoSemZerarCD),
+        necessidadeBruta: (s.estoqueMinimo as number) - s.quantidadeDisponivel,
         origemSugerida: cdStore?.name ?? "—",
         estoqueNaOrigem,
       };
-    })
+    });
+
+  // Pool compartilhado do CD por cod (achado em auditoria de 2026-11-16, corrigido na época só
+  // em getReplenishmentPorVendas abaixo — este modo Mínimo ficou de fora e continuava testando
+  // cada loja isoladamente contra o MESMO estoqueNaOrigem, podendo somar mais do que o CD de
+  // fato tem quando 2+ lojas pedem o mesmo cod). Mesmo algoritmo: teto de sempre (CD menos 1,
+  // nunca zera), decrementado conforme cada loja é servida, maior necessidade primeiro.
+  const poolRestantePorCod = new Map<string, number>();
+  for (const [cod, qtd] of cdStockByCod) poolRestantePorCod.set(cod, Math.max(qtd - 1, 0));
+
+  const porCod = new Map<string, typeof linhas>();
+  for (const l of linhas) {
+    const grupo = porCod.get(l.cod) ?? [];
+    grupo.push(l);
+    porCod.set(l.cod, grupo);
+  }
+
+  const faltaPorChave = new Map<string, number>(); // chave storeId::cod -> quantidade alocada
+  for (const [cod, grupoLinhas] of porCod) {
+    const ordenadas = [...grupoLinhas].sort(
+      (a, b) => b.necessidadeBruta - a.necessidadeBruta || a.storeName.localeCompare(b.storeName)
+    );
+    let restante = poolRestantePorCod.get(cod) ?? 0;
+    for (const l of ordenadas) {
+      const falta = Math.min(l.necessidadeBruta, restante);
+      faltaPorChave.set(`${l.storeId}::${cod}`, falta);
+      restante -= falta;
+    }
+  }
+
+  return linhas
+    .map((l) => ({
+      storeId: l.storeId,
+      cod: l.cod,
+      storeName: l.storeName,
+      produto: l.produto,
+      grupo: l.grupo,
+      colecao: l.colecao,
+      tamanho: l.tamanho,
+      quantidadeDisponivel: l.quantidadeDisponivel,
+      estoqueMinimo: l.estoqueMinimo,
+      // Reavaliado contra a alocação real do pool: uma loja que entraria na conta isoladamente
+      // pode perder a vez pra outra com necessidade maior do mesmo SKU, se o CD não der pros
+      // dois — nesse caso falta=0 (nunca promete o que não tem).
+      falta: faltaPorChave.get(`${l.storeId}::${l.cod}`) ?? 0,
+      origemSugerida: l.origemSugerida,
+      estoqueNaOrigem: l.estoqueNaOrigem,
+    }))
+    .filter((r) => r.falta > 0)
     // Por loja primeiro, depois produto em ordem alfabética (pedido do Rodrigo em 2026-09-15).
     .sort((a, b) => a.storeName.localeCompare(b.storeName) || a.produto.localeCompare(b.produto, "pt-BR"));
 }
@@ -691,11 +736,16 @@ export async function getReplenishmentPorVendas(
   // Seller/Drop): divide pelo nº real de dias desde a 1ª venda, nunca pelos 56 dias cheios quando
   // o histórico é mais curto. Primeira venda SEM filtro de data (histórico completo, não só a
   // janela) — é o único jeito de saber se a janela real é menor que 56 dias.
-  const [saleAgg, primeiraVendaAgg, snapshotsDiarios] = await Promise.all([
-    prisma.sale.groupBy({
-      by: ["storeId", "cod"],
+  const [saleRows, primeiraVendaAgg, snapshotsDiarios] = await Promise.all([
+    // findMany (não groupBy/_sum) de propósito: precisamos do saleDate de cada venda pra poder
+    // descartar, por chave, as que aconteceram ANTES da última zerada com reabastecimento real
+    // (ver ultimaZeradaByKey abaixo) — achado 2026-12-08, auditoria pós-fix: sem isso, uma venda
+    // de um ciclo zerou/reabasteceu ANTERIOR (fora da janela que diasComDado afirma estar
+    // medindo) ainda entrava no numerador, dividida por um diasComDado encurtado pelo ciclo mais
+    // recente — inflando mediaVendaSemanal pra posições com 2+ ciclos na janela de 56 dias.
+    prisma.sale.findMany({
       where: { status: { not: "Cancelada" }, storeId: { in: storeIds }, cod: { in: cods }, saleDate: { gte: from, lte: to } },
-      _sum: { quantidade: true },
+      select: { storeId: true, cod: true, quantidade: true, saleDate: true },
     }),
     prisma.sale.groupBy({
       by: ["storeId", "cod"],
@@ -710,7 +760,6 @@ export async function getReplenishmentPorVendas(
       select: { storeId: true, cod: true, data: true, quantidadeDisponivel: true },
     }),
   ]);
-  const vendasByKey = new Map(saleAgg.map((s) => [`${s.storeId}::${s.cod}`, s._sum.quantidade ?? 0]));
   const primeiraVendaByKey = new Map(primeiraVendaAgg.map((p) => [`${p.storeId}::${p.cod}`, p._min.saleDate]));
 
   // diasDesdePrimeiraVenda (abaixo) conta "dias desde a 1ª venda", mas não sabe se a loja teve
@@ -749,6 +798,18 @@ export async function getReplenishmentPorVendas(
         break;
       }
     }
+  }
+
+  // Venda real por posição, descartando (por chave) qualquer venda ANTERIOR à última zerada com
+  // reabastecimento real — mesmo corte que diasComDado já respeita, agora também no numerador.
+  // Sem corte na chave (loja/cod sem nenhuma zerada relevante no histórico disponível): soma tudo
+  // normalmente, igual sempre somou.
+  const vendasByKey = new Map<string, number>();
+  for (const r of saleRows) {
+    const key = `${r.storeId}::${r.cod}`;
+    const corte = ultimaZeradaByKey.get(key);
+    if (corte && r.saleDate <= corte) continue;
+    vendasByKey.set(key, (vendasByKey.get(key) ?? 0) + r.quantidade);
   }
 
   // Necessidade bruta por linha, SEM AINDA aplicar o teto do CD — o teto agora é compartilhado

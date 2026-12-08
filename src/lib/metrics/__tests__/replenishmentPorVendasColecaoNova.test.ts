@@ -11,6 +11,7 @@ const stockSnapshotDiarioFindMany = vi.fn();
 const stockMinimumRuleFindMany = vi.fn();
 const storeFindMany = vi.fn();
 const saleGroupBy = vi.fn();
+const saleFindMany = vi.fn();
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
@@ -18,7 +19,7 @@ vi.mock("@/lib/prisma", () => ({
     stockSnapshotDiario: { findMany: (...a: unknown[]) => stockSnapshotDiarioFindMany(...a) },
     stockMinimumRule: { findMany: (...a: unknown[]) => stockMinimumRuleFindMany(...a) },
     store: { findMany: (...a: unknown[]) => storeFindMany(...a) },
-    sale: { groupBy: (...a: unknown[]) => saleGroupBy(...a) },
+    sale: { groupBy: (...a: unknown[]) => saleGroupBy(...a), findMany: (...a: unknown[]) => saleFindMany(...a) },
   },
 }));
 
@@ -49,6 +50,7 @@ beforeEach(() => {
   stockMinimumRuleFindMany.mockReset().mockResolvedValue([]);
   storeFindMany.mockReset().mockResolvedValue(STORES);
   saleGroupBy.mockReset();
+  saleFindMany.mockReset();
   // Sem histórico diário de estoque por padrão — não afeta diasComDado (mantém o cálculo por
   // dias-desde-1ª-venda) a menos que um teste sobrescreva explicitamente.
   stockSnapshotDiarioFindMany.mockReset().mockResolvedValue([]);
@@ -63,9 +65,8 @@ describe("getReplenishmentPorVendas — coleção nova (menos de 8 semanas de hi
       .mockResolvedValueOnce([stockRow({ storeId: CD_ID, quantidadeDisponivel: 50 })]); // latestStockSnapshots(CD)
 
     const cincoDiasAtras = new Date(Date.now() - 5 * 86_400_000);
-    saleGroupBy
-      .mockResolvedValueOnce([{ storeId: LOJA_ID, cod: "COD-1", _sum: { quantidade: 20 } }]) // saleAgg (janela 56d)
-      .mockResolvedValueOnce([{ storeId: LOJA_ID, cod: "COD-1", _min: { saleDate: cincoDiasAtras } }]); // primeiraVendaAgg (sem filtro de data)
+    saleFindMany.mockResolvedValueOnce([{ storeId: LOJA_ID, cod: "COD-1", quantidade: 20, saleDate: cincoDiasAtras }]); // saleRows (janela 56d)
+    saleGroupBy.mockResolvedValueOnce([{ storeId: LOJA_ID, cod: "COD-1", _min: { saleDate: cincoDiasAtras } }]); // primeiraVendaAgg (sem filtro de data)
 
     const { getReplenishmentPorVendas } = await import("../estoque");
     const result = await getReplenishmentPorVendas({ storeIds: undefined, grupoIn: undefined });
@@ -98,9 +99,9 @@ describe("getReplenishmentPorVendas — coleção nova (menos de 8 semanas de hi
       .mockResolvedValueOnce([stockRow({ storeId: CD_ID, quantidadeDisponivel: 50 })]);
 
     const cemDiasAtras = new Date(Date.now() - 100 * 86_400_000);
-    saleGroupBy
-      .mockResolvedValueOnce([{ storeId: LOJA_ID, cod: "COD-1", _sum: { quantidade: 56 } }]) // 1un/dia na janela de 56d
-      .mockResolvedValueOnce([{ storeId: LOJA_ID, cod: "COD-1", _min: { saleDate: cemDiasAtras } }]);
+    const dentroDaJanela = new Date(Date.now() - 10 * 86_400_000);
+    saleFindMany.mockResolvedValueOnce([{ storeId: LOJA_ID, cod: "COD-1", quantidade: 56, saleDate: dentroDaJanela }]); // 1un/dia na janela de 56d
+    saleGroupBy.mockResolvedValueOnce([{ storeId: LOJA_ID, cod: "COD-1", _min: { saleDate: cemDiasAtras } }]);
 
     const { getReplenishmentPorVendas } = await import("../estoque");
     const result = await getReplenishmentPorVendas({ storeIds: undefined, grupoIn: undefined });
@@ -115,7 +116,8 @@ describe("getReplenishmentPorVendas — coleção nova (menos de 8 semanas de hi
       .mockResolvedValueOnce([stockRow({ storeId: LOJA_ID, quantidadeDisponivel: 0 })])
       .mockResolvedValueOnce([stockRow({ storeId: CD_ID, quantidadeDisponivel: 50 })]);
     stockMinimumRuleFindMany.mockResolvedValueOnce([]);
-    saleGroupBy.mockResolvedValueOnce([]).mockResolvedValueOnce([]);
+    saleFindMany.mockResolvedValueOnce([]);
+    saleGroupBy.mockResolvedValueOnce([]);
 
     const { getReplenishmentPorVendas } = await import("../estoque");
     const result = await getReplenishmentPorVendas({ storeIds: undefined, grupoIn: undefined });
@@ -140,9 +142,8 @@ describe("getReplenishmentPorVendas — produto antigo que ficou zerado e voltou
 
     // Só 6 unidades vendidas no período (todas nos últimos 6 dias, depois de voltar a ter
     // estoque) — mas a 1ª venda de verdade foi há 100 dias (produto antigo, não "coleção nova").
-    saleGroupBy
-      .mockResolvedValueOnce([{ storeId: LOJA_ID, cod: "COD-2", _sum: { quantidade: 6 } }])
-      .mockResolvedValueOnce([{ storeId: LOJA_ID, cod: "COD-2", _min: { saleDate: cemDiasAtras } }]);
+    saleFindMany.mockResolvedValueOnce([{ storeId: LOJA_ID, cod: "COD-2", quantidade: 6, saleDate: seisDiasAtras }]);
+    saleGroupBy.mockResolvedValueOnce([{ storeId: LOJA_ID, cod: "COD-2", _min: { saleDate: cemDiasAtras } }]);
 
     // Histórico diário real: ficou com quantidadeDisponivel=0 até há 7 dias, voltou a ter estoque
     // há 6 dias (ex: recebeu transferência) — a "última zerada" é há 7 dias.
@@ -170,9 +171,8 @@ describe("getReplenishmentPorVendas — produto antigo que ficou zerado e voltou
     const linhaCd = stockRow({ storeId: CD_ID, cod: "COD-3", quantidadeDisponivel: 50 });
     stockSnapshotFindMany.mockResolvedValueOnce([linha]).mockResolvedValueOnce([linhaCd]);
 
-    saleGroupBy
-      .mockResolvedValueOnce([{ storeId: LOJA_ID, cod: "COD-3", _sum: { quantidade: 6 } }])
-      .mockResolvedValueOnce([{ storeId: LOJA_ID, cod: "COD-3", _min: { saleDate: tresDiasAtras } }]);
+    saleFindMany.mockResolvedValueOnce([{ storeId: LOJA_ID, cod: "COD-3", quantidade: 6, saleDate: tresDiasAtras }]);
+    saleGroupBy.mockResolvedValueOnce([{ storeId: LOJA_ID, cod: "COD-3", _min: { saleDate: tresDiasAtras } }]);
 
     // Série declinando até zero HOJE, sem nenhum dia depois com estoque positivo — zero é
     // consequência de vender tudo, não uma barreira anterior à venda.
@@ -199,5 +199,49 @@ describe("getReplenishmentPorVendas — produto antigo que ficou zerado e voltou
     expect(necessidadeComBug).toBe(1);
     expect(necessidadeCorrigida).toBe(6);
     expect(necessidadeCorrigida).toBeGreaterThan(necessidadeComBug);
+  });
+
+  // Achado real em auditoria (2026-12-08, revisão geral pós-fix): com 2+ ciclos de zerou/
+  // reabasteceu dentro da janela de 56 dias, uma venda do 1º ciclo (ANTES da última zerada) não
+  // podia continuar entrando no numerador dividida por um diasComDado encurtado pelo 2º ciclo —
+  // senão infla mediaVendaSemanal com venda que o próprio diasComDado diz estar "fora da janela".
+  it("2 ciclos de zerou/reabasteceu: venda do 1º ciclo (antes da última zerada) não conta no numerador", async () => {
+    const cinquentaDiasAtras = new Date(Date.now() - 50 * 86_400_000);
+    const dezDiasAtras = new Date(Date.now() - 10 * 86_400_000);
+    const oitoDiasAtras = new Date(Date.now() - 8 * 86_400_000);
+
+    const linha = stockRow({ storeId: LOJA_ID, cod: "COD-4", quantidadeDisponivel: 1 });
+    const linhaCd = stockRow({ storeId: CD_ID, cod: "COD-4", quantidadeDisponivel: 50 });
+    stockSnapshotFindMany.mockResolvedValueOnce([linha]).mockResolvedValueOnce([linhaCd]);
+
+    // 15un vendidas há 50 dias (causou o 1º zerou) + 0 vendas desde o 2º reabastecimento (há 8
+    // dias) — nenhuma venda real no ciclo que diasComDado está medindo.
+    saleFindMany.mockResolvedValueOnce([{ storeId: LOJA_ID, cod: "COD-4", quantidade: 15, saleDate: cinquentaDiasAtras }]);
+    saleGroupBy.mockResolvedValueOnce([{ storeId: LOJA_ID, cod: "COD-4", _min: { saleDate: cinquentaDiasAtras } }]);
+
+    // 2 ciclos reais: zerou ~49 dias atrás, reabasteceu, vendeu tudo de novo, zerou há 10 dias,
+    // reabasteceu há 8 dias (último reabastecimento = "última zerada" relevante = 10 dias atrás).
+    stockSnapshotDiarioFindMany.mockResolvedValueOnce([
+      { storeId: LOJA_ID, cod: "COD-4", data: new Date(cinquentaDiasAtras.getTime() - 86_400_000), quantidadeDisponivel: 0 },
+      { storeId: LOJA_ID, cod: "COD-4", data: cinquentaDiasAtras, quantidadeDisponivel: 15 }, // 1º reabastecimento
+      { storeId: LOJA_ID, cod: "COD-4", data: dezDiasAtras, quantidadeDisponivel: 0 }, // 2º zerou (última zerada relevante)
+      { storeId: LOJA_ID, cod: "COD-4", data: oitoDiasAtras, quantidadeDisponivel: 1 }, // 2º reabastecimento
+    ]);
+
+    const { getReplenishmentPorVendas } = await import("../estoque");
+    const result = await getReplenishmentPorVendas({ storeIds: undefined, grupoIn: undefined });
+
+    // diasComDado usa a última zerada (10 dias atrás) — mas sem a correção do numerador, a
+    // venda de 15un (de 50 dias atrás, ANTES da última zerada) ainda entraria na conta.
+    const linhaResultado = result.find((r) => r.cod === "COD-4");
+    if (linhaResultado) {
+      // Se aparecer, não pode ser com a venda antiga contando — precisaRepor só por mínimo
+      // (inexistente aqui) ou vendasNoPeriodo=0 (semGiroNoPeriodo, zerado=false aqui pois disp=1).
+      expect(linhaResultado.vendasNoPeriodo).toBe(0);
+      expect(linhaResultado.mediaVendaSemanal).toBe(0);
+    }
+    // Resultado esperado: sem venda real no ciclo medido e sem mínimo cadastrado, não deveria
+    // gerar nenhuma sugestão de reposição a partir de uma venda de 50 dias atrás.
+    expect(result).toHaveLength(0);
   });
 });
