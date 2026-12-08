@@ -1,0 +1,29 @@
+name: Diagnóstico temporário somente-leitura (auditoria 5 casos reais de reposição/movimentação)
+
+# Temporário — auditoria pedida pelo Rodrigo (2026-12-08): validar com dado REAL de produção, em 5
+# produtos/SKUs DIFERENTES dos 4 já investigados manualmente (Classic Grafite, Legend Mar, Ultra
+# Light SS Midnight, Veludo Caramelo), se os números de getReplenishmentPorVendas (estoque.ts) e
+# getMovimentacoesRecomendadas (distribuicao-estoque.ts) fazem sentido depois dos fixes de hoje.
+# Execução exclusivamente manual, somente leitura, DATABASE_URL de produção via secret. Remover
+# depois de usado.
+on:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  diagnostico:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - name: Rodar diagnóstico (somente leitura)
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: npx tsx scripts/_tmp-auditoria-5-casos-reposicao.ts
