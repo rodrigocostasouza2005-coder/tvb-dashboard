@@ -1039,8 +1039,27 @@ describe("runSync — falha TOTAL de 1 loja não derruba as outras (integração
       fetchClientes: () => Promise.reject(new Error("DAPIC /clientes (cd-atacado) -> 500 Internal Server Error")),
       fetchParcelas: () => Promise.resolve([]),
     } as unknown as DapicClient;
+    // Achado em 2026-12-09 (mesmo incidente, fix de peso por posição): syncClientes/syncParcelas
+    // (token cd-atacado) agora são pulados quando cd-atacado é a posição escolhida pra rodar
+    // nesta tentativa (evita a MESMA contenção de rate limit que causou o hang real do teste
+    // abaixo). Uma 2ª loja fora de cd-atacado garante que ele NÃO seja escolhido desta vez (peso
+    // 2 não cabe depois de uma loja de peso 1 no cap de 2), deixando syncClientes/syncParcelas
+    // livres pra rodar normalmente e este teste continuar validando o log de falha deles.
+    const outraLoja = {
+      label: "leblon",
+      fetchArmazenadores: () => Promise.resolve([{ Id: 1, Descricao: "Leblon" }]),
+      fetchEstoqueTodosArmazenadores: () =>
+        Promise.resolve([{ IdArmazenador: 1, IdGradeProduto: 100, Produto: "Camisa Y", Grupo: "Camisas", QuantidadeReal: 5 }]),
+      fetchVendasPdv: () => Promise.resolve([]),
+      fetchVendaPdvDetalhe: () => Promise.resolve(null),
+      fetchVendasPdvModificadas: () => Promise.resolve([]),
+      fetchFaturas: () => Promise.resolve([]),
+      fetchFaturasModificadas: () => Promise.resolve([]),
+      fetchClientes: () => Promise.resolve([]),
+      fetchParcelas: () => Promise.resolve([]),
+    } as unknown as DapicClient;
 
-    createDapicClientsMock.mockImplementationOnce(() => [cdAtacado]);
+    createDapicClientsMock.mockImplementationOnce(() => [outraLoja, cdAtacado]);
 
     const { runSync } = await import("../sync-runner");
     const response = await runSync({ silent: true });
@@ -1082,8 +1101,26 @@ describe("runSync — falha TOTAL de 1 loja não derruba as outras (integração
       fetchClientes: () => new Promise(() => {}),
       fetchParcelas: () => Promise.resolve([]),
     } as unknown as DapicClient;
+    // Mesma razão do teste anterior: uma 2ª loja garante que cd-atacado NÃO seja a posição
+    // escolhida pro loop principal desta tentativa (ver peso por posição em doSync), deixando
+    // syncClientes(cdAtacado) livre pra ser chamado e pendurar de verdade — testando o
+    // withTimeout como rede de segurança geral, não o cenário específico (já eliminado por
+    // design) de contenção entre cd-atacado e seu próprio syncClientes.
+    const outraLoja = {
+      label: "leblon",
+      fetchArmazenadores: () => Promise.resolve([{ Id: 1, Descricao: "Leblon" }]),
+      fetchEstoqueTodosArmazenadores: () =>
+        Promise.resolve([{ IdArmazenador: 1, IdGradeProduto: 100, Produto: "Camisa Y", Grupo: "Camisas", QuantidadeReal: 5 }]),
+      fetchVendasPdv: () => Promise.resolve([]),
+      fetchVendaPdvDetalhe: () => Promise.resolve(null),
+      fetchVendasPdvModificadas: () => Promise.resolve([]),
+      fetchFaturas: () => Promise.resolve([]),
+      fetchFaturasModificadas: () => Promise.resolve([]),
+      fetchClientes: () => Promise.resolve([]),
+      fetchParcelas: () => Promise.resolve([]),
+    } as unknown as DapicClient;
 
-    createDapicClientsMock.mockImplementationOnce(() => [cdAtacado]);
+    createDapicClientsMock.mockImplementationOnce(() => [outraLoja, cdAtacado]);
 
     const { runSync } = await import("../sync-runner");
     const responsePromise = runSync({ silent: true });

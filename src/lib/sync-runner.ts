@@ -1451,90 +1451,93 @@ async function doSync() {
   // DAPIC (não da nossa concorrência), isso reduz a pressão mas não garante recuperação total.
   const STAGGER_MS = 8_000;
 
+  // Mitigação (2026-12-09, decisão final do incidente): testamos os dois lados e o paralelo
+  // (mesmo com stagger de 8s) perde. Revertido pra paralelo às 14:40 UTC, o cron das 15:00
+  // rodou e voltou a bater 429 pesado (Retry-After 34-45s) com leblon/barra/rio-sul batendo
+  // /armazenadores/produtos quase juntas — contenção real do lado do DAPIC entre tokens
+  // diferentes, não só limite por token. Voltado pra sequencial (1 loja por vez, nunca 2 ao
+  // mesmo tempo): o risco já conhecido é leblon+rio-sul sozinhas poderem somar perto dos 300s
+  // e barra/cd-atacado não rodarem NESSE ciclo — mas cada syncOneClient já grava
+  // StockSnapshot/Sale/Return da própria loja assim que termina (syncEstoque/syncVendas/
+  // syncFaturas fazem upsert direto, não esperam o doSync inteiro acabar), então mesmo um
+  // corte por timeout no meio preserva o progresso real de quem já rodou — losses parciais,
+  // nunca zero-de-tudo como o paralelo acabou de demonstrar. As lojas que não couberem neste
+  // ciclo pegam no próximo cron (5x/dia) ou no self-heal.
+  //
+  // Achado real (2026-12-09, mesmo dia): isso não é justo sozinho — a ordem de outrasLojas é
+  // sempre a mesma (vem de DAPIC_CREDENTIALS), então leblon+rio-sul SEMPRE corriam primeiro e
+  // SEMPRE consumiam o orçamento, e barra ficava faminta em TODO ciclo (confirmado via
+  // StockSnapshotDiario.syncedAt: leblon e rio-sul com dado de hoje, barra ainda com dado de
+  // 2026-12-08 depois de várias tentativas). Reordenado por "quem está mais desatualizado
+  // primeiro" (usa ArmazemConhecido, já conhecido sem chamada nova à API, pra achar os Store
+  // dessa loja e o syncedAt mais recente) — assim a posição que ficou de fora numa tentativa
+  // ganha prioridade na próxima, em vez de nunca rodar. Hoisted pra FORA do Promise.all (await
+  // direto, não dentro da IIFE das lojas) porque syncClientes/syncParcelas (abaixo) precisam
+  // saber se cd-atacado foi escolhido pra rodar ANTES de decidirem se disparam.
+  const MAX_POSICOES_POR_TENTATIVA = 2;
+  const prioridadeOutrasLojas = await Promise.all(
+    outrasLojas.map(async (client) => {
+      const armazens = await prisma.armazemConhecido.findMany({
+        where: { clientLabel: client.label },
+        select: { dapicArmazenadorId: true },
+      });
+      const storeIds = armazens.length
+        ? (
+            await prisma.store.findMany({
+              where: { dapicArmazenadorId: { in: armazens.map((a) => a.dapicArmazenadorId) } },
+              select: { id: true },
+            })
+          ).map((s) => s.id)
+        : [];
+      const ultimo = storeIds.length
+        ? await prisma.stockSnapshotDiario.findFirst({
+            where: { storeId: { in: storeIds } },
+            orderBy: { syncedAt: "desc" },
+            select: { syncedAt: true },
+          })
+        : null;
+      return { client, ultimoSyncedAt: ultimo?.syncedAt ?? new Date(0) };
+    })
+  );
+  // Achado real seguinte (mesmo dia, mesmo ciclo): a ordenação por justiça não é suficiente
+  // sozinha — medido em produção que 2 posições pequenas já somam ~280s (barra 138s + leblon
+  // 143s), e com 4 posições no total (3 lojas físicas + cd-atacado, todas ~130-150s cada) a
+  // SOMA de qualquer 3 ou 4 delas sempre passa de 300s. Isso significa que o SyncLog agregado
+  // (que só é gravado DEPOIS de todas as posições tentadas) NUNCA era alcançado — mesmo com
+  // dado real fresco gravado por baixo (upsert direto em syncEstoque/syncVendas/syncFaturas), o
+  // status "Último sync" do painel ficava preso pra sempre, porque o código que grava SyncLog
+  // nunca rodava antes do timeout matar a function. Limitado a MAX_POSICOES_POR_TENTATIVA=2 —
+  // cabe com folga e garante que o SyncLog seja gravado em TODA tentativa, mesmo que só cubra
+  // parte das 4 posições. As que sobrarem ganham prioridade máxima na próxima tentativa; os 5
+  // crons diários (não gated por staleness) mais o self-heal cobrem todas em rotação.
+  //
+  // Achado real seguinte: cd-atacado não é intercambiável com uma loja pequena pro cap acima —
+  // é ~3x maior (~14k linhas de estoque vs ~2-3k, medido desde 2026-08-12) e sozinho não
+  // terminou dentro dos 300s numa tentativa real (nenhuma posição completou, nem a 1ª). Pondera
+  // cd-atacado como "2 posições" — se ele for o mais desatualizado, roda SOZINHO nessa
+  // tentativa; só entra posição extra se o espaço (peso) ainda sobrar depois dele.
+  const PESO_POSICAO = (client: DapicClient) => (client.label === "cd-atacado" ? 2 : 1);
+  const ordenadasPorPrioridade = prioridadeOutrasLojas
+    .sort((a, b) => a.ultimoSyncedAt.getTime() - b.ultimoSyncedAt.getTime())
+    .map((p) => p.client);
+  const outrasLojasOrdenadas: DapicClient[] = [];
+  let pesoAcumulado = 0;
+  for (const client of ordenadasPorPrioridade) {
+    const peso = PESO_POSICAO(client);
+    if (pesoAcumulado + peso > MAX_POSICOES_POR_TENTATIVA) break;
+    outrasLojasOrdenadas.push(client);
+    pesoAcumulado += peso;
+  }
+  // cd-atacado sozinho já não termina dentro do orçamento (achado acima) — syncClientes e
+  // syncParcelas usam o MESMO token (cliente/inadimplência do site+atacado) e rodavam em
+  // paralelo via stagger, competindo pelo mesmo rate limit do DAPIC bem na hora em que
+  // cd-atacado mais precisa dele. Pulados nesta tentativa quando cd-atacado está rodando — não
+  // são fatais (self-heal/próximo cron cobre), e tiram pressão de cima do token que já está no
+  // limite.
+  const cdAtacadoRodandoAgora = outrasLojasOrdenadas.some((c) => c.label === "cd-atacado");
+
   const [results, ordensProducaoResult, totalClientes] = await Promise.all([
     (async () => {
-      // Mitigação (2026-12-09, decisão final do incidente): testamos os dois lados e o paralelo
-      // (mesmo com stagger de 8s) perde. Revertido pra paralelo às 14:40 UTC, o cron das 15:00
-      // rodou e voltou a bater 429 pesado (Retry-After 34-45s) com leblon/barra/rio-sul batendo
-      // /armazenadores/produtos quase juntas — contenção real do lado do DAPIC entre tokens
-      // diferentes, não só limite por token. Voltado pra sequencial (1 loja por vez, nunca 2 ao
-      // mesmo tempo): o risco já conhecido é leblon+rio-sul sozinhas poderem somar perto dos 300s
-      // e barra/cd-atacado não rodarem NESSE ciclo — mas cada syncOneClient já grava
-      // StockSnapshot/Sale/Return da própria loja assim que termina (syncEstoque/syncVendas/
-      // syncFaturas fazem upsert direto, não esperam o doSync inteiro acabar), então mesmo um
-      // corte por timeout no meio preserva o progresso real de quem já rodou — losses parciais,
-      // nunca zero-de-tudo como o paralelo acabou de demonstrar. As lojas que não couberem neste
-      // ciclo pegam no próximo cron (5x/dia) ou no self-heal.
-      //
-      // Achado real (2026-12-09, mesmo dia): isso não é justo sozinho — a ordem de outrasLojas é
-      // sempre a mesma (vem de DAPIC_CREDENTIALS), então leblon+rio-sul SEMPRE corriam primeiro e
-      // SEMPRE consumiam o orçamento, e barra ficava faminta em TODO ciclo (confirmado via
-      // StockSnapshotDiario.syncedAt: leblon e rio-sul com dado de hoje, barra ainda com dado de
-      // 2026-12-08 depois de várias tentativas). Reordenado por "quem está mais desatualizado
-      // primeiro" (usa ArmazemConhecido, já conhecido sem chamada nova à API, pra achar os Store
-      // dessa loja e o syncedAt mais recente) — assim a posição que ficou de fora numa tentativa
-      // ganha prioridade na próxima, em vez de nunca rodar.
-      //
-      // Achado real seguinte (mesmo dia, mesmo ciclo): a ordenação por justiça não é suficiente
-      // sozinha — medido em produção que 2 posições pequenas já somam ~280s (barra 138s + leblon
-      // 143s), e com 4 posições no total (3 lojas físicas + cd-atacado, todas ~130-150s cada) a
-      // SOMA de qualquer 3 ou 4 delas sempre passa de 300s. Isso significa que o SyncLog agregado
-      // (que só é gravado DEPOIS de todas as posições tentadas) NUNCA era alcançado — mesmo com
-      // dado real fresco gravado por baixo (upsert direto em syncEstoque/syncVendas/syncFaturas),
-      // o status "Último sync" do painel ficava preso pra sempre, porque o código que grava
-      // SyncLog nunca rodava antes do timeout matar a function. Limitado explicitamente a
-      // MAX_POSICOES_POR_TENTATIVA=2 por chamada — cabe com folga (~280-300s de 300s, incluindo o
-      // resto do Promise.all) e garante que o SyncLog seja gravado em TODA tentativa, mesmo que só
-      // cubra 2 das 4 posições. As 2 que sobrarem ganham prioridade máxima na próxima tentativa
-      // (rotação por desatualização, acima) — os 5 crons diários (não gated por staleness) mais o
-      // self-heal cobrem as 4 posições em rotação ao longo do dia. Trade-off aceito: como o
-      // self-heal só olha o SyncLog agregado (não por posição), um ciclo que cobre só 2 das 4
-      // "parece sucesso completo" pro self-heal e ele pode ficar até 5h sem tentar de novo — mas
-      // os crons fixos (5x/dia, incondicionais) garantem que as outras 2 ainda rodam em menos de
-      // ~5h na prática, então nenhuma posição fica morta pra sempre, só mais lenta pra convergir.
-      const MAX_POSICOES_POR_TENTATIVA = 2;
-      const prioridadeOutrasLojas = await Promise.all(
-        outrasLojas.map(async (client) => {
-          const armazens = await prisma.armazemConhecido.findMany({
-            where: { clientLabel: client.label },
-            select: { dapicArmazenadorId: true },
-          });
-          const storeIds = armazens.length
-            ? (
-                await prisma.store.findMany({
-                  where: { dapicArmazenadorId: { in: armazens.map((a) => a.dapicArmazenadorId) } },
-                  select: { id: true },
-                })
-              ).map((s) => s.id)
-            : [];
-          const ultimo = storeIds.length
-            ? await prisma.stockSnapshotDiario.findFirst({
-                where: { storeId: { in: storeIds } },
-                orderBy: { syncedAt: "desc" },
-                select: { syncedAt: true },
-              })
-            : null;
-          return { client, ultimoSyncedAt: ultimo?.syncedAt ?? new Date(0) };
-        })
-      );
-      // Achado real seguinte (mesmo dia, mesmo ciclo): cd-atacado não é intercambiável com uma
-      // loja pequena pro cap acima — é ~3x maior (~14k linhas de estoque vs ~2-3k, medido desde
-      // 2026-08-12) e sozinho não terminou dentro dos 300s numa tentativa real (nenhuma posição
-      // completou, nem a 1ª). Pondera cd-atacado como "2 posições" na hora de montar a lista —
-      // se ele for o mais desatualizado, roda SOZINHO nessa tentativa; só entra posição extra se
-      // o espaço (peso) ainda sobrar depois dele.
-      const PESO_POSICAO = (client: DapicClient) => (client.label === "cd-atacado" ? 2 : 1);
-      const ordenadasPorPrioridade = prioridadeOutrasLojas
-        .sort((a, b) => a.ultimoSyncedAt.getTime() - b.ultimoSyncedAt.getTime())
-        .map((p) => p.client);
-      const outrasLojasOrdenadas: DapicClient[] = [];
-      let pesoAcumulado = 0;
-      for (const client of ordenadasPorPrioridade) {
-        const peso = PESO_POSICAO(client);
-        if (pesoAcumulado + peso > MAX_POSICOES_POR_TENTATIVA) break;
-        outrasLojasOrdenadas.push(client);
-        pesoAcumulado += peso;
-      }
       const outrosResultados: ResultadoLoja[] = [];
       for (const client of outrasLojasOrdenadas) {
         const t0 = Date.now();
@@ -1572,7 +1575,7 @@ async function doSync() {
     // sem nenhum rastro nem no console. Mesmo nível de visibilidade dos outros dois agora.
     sleep((outrasLojas.length + 1) * STAGGER_MS)
       .then(() => {
-        if (!cdAtacadoClient) return Promise.resolve(0);
+        if (!cdAtacadoClient || cdAtacadoRodandoAgora) return Promise.resolve(0);
         const t0 = Date.now();
         return withTimeout(syncClientes(cdAtacadoClient), 120_000, "syncClientes").then((n) => {
           console.log(`[doSync] syncClientes levou ${Date.now() - t0}ms`);
@@ -1585,7 +1588,7 @@ async function doSync() {
     // (loginPromise em DapicClient) já evita 2 logins pro mesmo token aqui.
     sleep((outrasLojas.length + 1) * STAGGER_MS)
       .then(() => {
-        if (!cdAtacadoClient) return Promise.resolve(0);
+        if (!cdAtacadoClient || cdAtacadoRodandoAgora) return Promise.resolve(0);
         const t0 = Date.now();
         return withTimeout(syncParcelas(cdAtacadoClient), 120_000, "syncParcelas").then((n) => {
           console.log(`[doSync] syncParcelas levou ${Date.now() - t0}ms`);
