@@ -1517,10 +1517,24 @@ async function doSync() {
           return { client, ultimoSyncedAt: ultimo?.syncedAt ?? new Date(0) };
         })
       );
-      const outrasLojasOrdenadas = prioridadeOutrasLojas
+      // Achado real seguinte (mesmo dia, mesmo ciclo): cd-atacado não é intercambiável com uma
+      // loja pequena pro cap acima — é ~3x maior (~14k linhas de estoque vs ~2-3k, medido desde
+      // 2026-08-12) e sozinho não terminou dentro dos 300s numa tentativa real (nenhuma posição
+      // completou, nem a 1ª). Pondera cd-atacado como "2 posições" na hora de montar a lista —
+      // se ele for o mais desatualizado, roda SOZINHO nessa tentativa; só entra posição extra se
+      // o espaço (peso) ainda sobrar depois dele.
+      const PESO_POSICAO = (client: DapicClient) => (client.label === "cd-atacado" ? 2 : 1);
+      const ordenadasPorPrioridade = prioridadeOutrasLojas
         .sort((a, b) => a.ultimoSyncedAt.getTime() - b.ultimoSyncedAt.getTime())
-        .map((p) => p.client)
-        .slice(0, MAX_POSICOES_POR_TENTATIVA);
+        .map((p) => p.client);
+      const outrasLojasOrdenadas: DapicClient[] = [];
+      let pesoAcumulado = 0;
+      for (const client of ordenadasPorPrioridade) {
+        const peso = PESO_POSICAO(client);
+        if (pesoAcumulado + peso > MAX_POSICOES_POR_TENTATIVA) break;
+        outrasLojasOrdenadas.push(client);
+        pesoAcumulado += peso;
+      }
       const outrosResultados: ResultadoLoja[] = [];
       for (const client of outrasLojasOrdenadas) {
         const t0 = Date.now();
