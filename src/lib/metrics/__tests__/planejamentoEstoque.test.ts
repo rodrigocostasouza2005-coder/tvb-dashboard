@@ -13,17 +13,28 @@ const saleGroupBy = vi.fn();
 const productionOrderGroupBy = vi.fn();
 const saleAggregate = vi.fn();
 const productionOrderAggregate = vi.fn();
+// Achado 2026-12-08 (auditoria pós-fix de estoque.ts/distribuicao-estoque.ts): vendasDias90 por
+// produto passou de groupBy(_sum) pra findMany (precisa de saleDate pra respeitar a "última
+// zerada" — ver ultimaZeradaByProduto em planejamento-estoque.ts). Default (beforeEach) devolve
+// [] — testes que não mockam explicitamente nenhuma venda de 90 dias continuam vendo 0, igual
+// sempre viram.
+const saleFindMany = vi.fn();
+const stockSnapshotDiarioFindMany = vi.fn();
+const returnGroupBy = vi.fn();
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     sale: {
       groupBy: (...a: unknown[]) => saleGroupBy(...a),
       aggregate: (...a: unknown[]) => saleAggregate(...a),
+      findMany: (...a: unknown[]) => saleFindMany(...a),
     },
+    return: { groupBy: (...a: unknown[]) => returnGroupBy(...a) },
     productionOrder: {
       groupBy: (...a: unknown[]) => productionOrderGroupBy(...a),
       aggregate: (...a: unknown[]) => productionOrderAggregate(...a),
     },
+    stockSnapshotDiario: { findMany: (...a: unknown[]) => stockSnapshotDiarioFindMany(...a) },
   },
 }));
 
@@ -68,6 +79,9 @@ beforeEach(() => {
   getRecomendacoesDrop.mockReset().mockResolvedValue([]);
   getDailySalesByProduto.mockReset().mockResolvedValue([]);
   saleGroupBy.mockReset();
+  saleFindMany.mockReset().mockResolvedValue([]);
+  stockSnapshotDiarioFindMany.mockReset().mockResolvedValue([]);
+  returnGroupBy.mockReset().mockResolvedValue([]);
   productionOrderGroupBy.mockReset().mockResolvedValue([]);
   saleAggregate.mockReset().mockResolvedValue({ _min: { saleDate: null } });
   productionOrderAggregate.mockReset().mockResolvedValue({ _min: { dataFinalizacaoProducao: null } });
@@ -186,6 +200,7 @@ describe("getProdutosPlanejamento", () => {
       if (!where.saleDate) return Promise.resolve([{ produto: "Camisa Polo", _min: { saleDate: noventaDiasAtras } }]);
       return Promise.resolve([{ produto: "Camisa Polo", _sum: { quantidade: 30 } }]);
     });
+    saleFindMany.mockResolvedValue([{ produto: "Camisa Polo", quantidade: 30, saleDate: hoje }]); // vendasDias90
 
     const { getProdutosPlanejamento } = await import("../planejamento-estoque");
     const result = await getProdutosPlanejamento();
@@ -310,8 +325,9 @@ describe("getProdutosPlanejamento — Fase 2 (tendência, demanda mascarada)", (
       .mockReset()
       .mockResolvedValueOnce([{ produto: "Camisa Polo", _sum: { quantidade: v30 } }]) // janela 30d
       .mockResolvedValueOnce([{ produto: "Camisa Polo", _sum: { quantidade: v60 } }]) // janela 60d
-      .mockResolvedValueOnce([{ produto: "Camisa Polo", _sum: { quantidade: v90 } }]) // janela 90d
       .mockResolvedValueOnce([{ produto: "Camisa Polo", _min: { saleDate: confiavelDesde } }]); // histórico
+    // janela 90d — findMany (não groupBy/_sum), ver ultimaZeradaByProduto em planejamento-estoque.ts.
+    saleFindMany.mockReset().mockResolvedValue(v90 > 0 ? [{ produto: "Camisa Polo", quantidade: v90, saleDate: hoje }] : []);
   }
 
   it("tendência 'crescimento' quando vendasDias30 supera a janela anterior em mais de 20%", async () => {
@@ -351,8 +367,8 @@ describe("getProdutosPlanejamento — Fase 2 (tendência, demanda mascarada)", (
       .mockReset()
       .mockResolvedValueOnce([{ produto: "Camisa Polo", _sum: { quantidade: 100 } }])
       .mockResolvedValueOnce([{ produto: "Camisa Polo", _sum: { quantidade: 10 } }])
-      .mockResolvedValueOnce([{ produto: "Camisa Polo", _sum: { quantidade: 10 } }])
       .mockResolvedValueOnce([{ produto: "Camisa Polo", _min: { saleDate: seteDiasAtras } }]);
+    saleFindMany.mockReset().mockResolvedValue([{ produto: "Camisa Polo", quantidade: 10, saleDate: hoje }]);
 
     const { getProdutosPlanejamento } = await import("../planejamento-estoque");
     const [r] = await getProdutosPlanejamento();
@@ -409,6 +425,9 @@ describe("getProdutoPlanejamentoDetalhe — Fase 2: correção da cobertura/diag
     // confiavelVelocidade=false e o diagnóstico cair pra "sem_dado", quebrando o que este teste
     // realmente quer verificar (agregação).
     saleAggregate.mockResolvedValueOnce({ _min: { saleDate: new Date(Date.now() - 200 * 86_400_000) } });
+    // vendasDias90Efetivo da loja (achado 2026-12-08: recalculado por loja, não herdado direto
+    // de porLoja) — mesmo total agregado (9) que o cenário original já esperava.
+    saleFindMany.mockResolvedValue([{ storeId: "loja-a", quantidade: 9, saleDate: new Date() }]);
 
     const { getProdutoPlanejamentoDetalhe } = await import("../planejamento-estoque");
     const detalhe = await getProdutoPlanejamentoDetalhe("Camisa Polo");
@@ -441,8 +460,8 @@ describe("getProdutosPlanejamento — velocidadeDiaria não dilui produto com hi
       .mockReset()
       .mockResolvedValueOnce([{ produto: "Camisa Polo", _sum: { quantidade: 60 } }]) // v30
       .mockResolvedValueOnce([{ produto: "Camisa Polo", _sum: { quantidade: 60 } }]) // v60
-      .mockResolvedValueOnce([{ produto: "Camisa Polo", _sum: { quantidade: 60 } }]) // v90
       .mockResolvedValueOnce([{ produto: "Camisa Polo", _min: { saleDate: new Date(Date.now() - 20 * 86_400_000) } }]); // histórico
+    saleFindMany.mockReset().mockResolvedValue([{ produto: "Camisa Polo", quantidade: 60, saleDate: new Date() }]); // v90
     productionOrderGroupBy.mockResolvedValue([]);
 
     const { getProdutosPlanejamento } = await import("../planejamento-estoque");
@@ -469,8 +488,8 @@ describe("getProdutosPlanejamento — velocidadeDiaria não dilui produto com hi
       .mockReset()
       .mockResolvedValueOnce([{ produto: "Camisa Polo", _sum: { quantidade: 30 } }])
       .mockResolvedValueOnce([{ produto: "Camisa Polo", _sum: { quantidade: 60 } }])
-      .mockResolvedValueOnce([{ produto: "Camisa Polo", _sum: { quantidade: 90 } }])
       .mockResolvedValueOnce([{ produto: "Camisa Polo", _min: { saleDate: new Date(Date.now() - 365 * 86_400_000) } }]);
+    saleFindMany.mockReset().mockResolvedValue([{ produto: "Camisa Polo", quantidade: 90, saleDate: new Date() }]);
     productionOrderGroupBy.mockResolvedValue([]);
 
     const { getProdutosPlanejamento } = await import("../planejamento-estoque");
@@ -496,8 +515,8 @@ describe("getProdutosPlanejamento — velocidadeDiaria não dilui produto com hi
       .mockReset()
       .mockResolvedValueOnce([{ produto: "Camisa Polo", _sum: { quantidade: 10 } }])
       .mockResolvedValueOnce([{ produto: "Camisa Polo", _sum: { quantidade: 10 } }])
-      .mockResolvedValueOnce([{ produto: "Camisa Polo", _sum: { quantidade: 10 } }])
       .mockResolvedValueOnce([{ produto: "Camisa Polo", _min: { saleDate: new Date(Date.now() - 5 * 86_400_000) } }]);
+    saleFindMany.mockReset().mockResolvedValue([{ produto: "Camisa Polo", quantidade: 10, saleDate: new Date() }]);
     productionOrderGroupBy.mockResolvedValue([]);
 
     const { getProdutosPlanejamento } = await import("../planejamento-estoque");
@@ -505,6 +524,56 @@ describe("getProdutosPlanejamento — velocidadeDiaria não dilui produto com hi
 
     expect(r.confiavel).toBe(false);
     expect(r.velocidadeDiaria).toBe(0);
+  });
+});
+
+// Achado real em auditoria (2026-12-08): "dias de histórico" sozinho não sabe se o produto teve
+// ESTOQUE DISPONÍVEL durante esse tempo todo — mesma classe de bug já corrigida em
+// getReplenishmentPorVendas (estoque.ts) e distribuicao-estoque.ts, nunca antes aplicada aqui
+// (este arquivo não usava StockSnapshotDiario).
+describe("getProdutosPlanejamento — produto que ficou zerado no meio da janela e reabasteceu", () => {
+  it("1ª venda há 80 dias (10un), ficou zerado 70 dias, reabasteceu há 10 dias e vendeu 5un: velocidade usa só os 10 dias reais e só a venda pós-reabastecimento", async () => {
+    getComparacaoCompleta.mockResolvedValue({
+      variantes: [
+        baseVariante({
+          cod: "COD-1",
+          porLoja: [
+            { storeId: "loja-a", storeCode: "A", storeName: "Loja A", tipoPosicao: "loja", estoqueAtual: 5, vendasDias30: 5, vendasDias60: 5, vendasDias90: 15, velocidadeDiaria: 0, coberturaDias: null, estoqueMinimo: null, diagnostico: "sem_dado" },
+          ],
+        }),
+      ],
+      posicoes: {}, colunas: [], gradePorProdutoPosicao: {},
+    });
+    const oitentaDiasAtras = new Date(Date.now() - 80 * 86_400_000);
+    const onzeDiasAtras = new Date(Date.now() - 11 * 86_400_000);
+    const dezDiasAtras = new Date(Date.now() - 10 * 86_400_000);
+
+    saleGroupBy
+      .mockReset()
+      .mockResolvedValueOnce([{ produto: "Camisa Polo", _sum: { quantidade: 5 } }]) // v30 (só a venda recente)
+      .mockResolvedValueOnce([{ produto: "Camisa Polo", _sum: { quantidade: 5 } }]) // v60
+      .mockResolvedValueOnce([{ produto: "Camisa Polo", _min: { saleDate: oitentaDiasAtras } }]); // histórico real
+    // v90: 10un de 80 dias atrás (antes de zerar) + 5un de 10 dias atrás (depois de reabastecer).
+    saleFindMany.mockReset().mockResolvedValue([
+      { produto: "Camisa Polo", quantidade: 10, saleDate: oitentaDiasAtras },
+      { produto: "Camisa Polo", quantidade: 5, saleDate: dezDiasAtras },
+    ]);
+    // Zerou 11 dias atrás, reabasteceu 10 dias atrás (reabastecimento real, com estoque positivo
+    // depois na série).
+    stockSnapshotDiarioFindMany.mockReset().mockResolvedValue([
+      { cod: "COD-1", data: onzeDiasAtras, quantidadeDisponivel: 0 },
+      { cod: "COD-1", data: dezDiasAtras, quantidadeDisponivel: 5 },
+    ]);
+    productionOrderGroupBy.mockResolvedValue([]);
+
+    const { getProdutosPlanejamento } = await import("../planejamento-estoque");
+    const [r] = await getProdutosPlanejamento();
+
+    // diasComDado90 = dias desde o DIA ZERADO em si (11), NUNCA os 80 dias desde a 1ª venda.
+    // vendasDias90 = só a venda pós-reabastecimento (5), NUNCA a venda antiga de 80 dias atrás.
+    // velocidadeDiaria = 5/11 ≈ 0,45/dia — NUNCA 15/80 ≈ 0,19/dia (bug antigo, diluído por
+    // período zerado + venda antiga fora da janela que o próprio diasComDado afirma medir).
+    expect(r.velocidadeDiaria).toBeCloseTo(5 / 11, 2);
   });
 });
 
@@ -521,6 +590,7 @@ describe("getProdutoPlanejamentoDetalhe — velocidadeDiaria por loja não dilui
       posicoes: {}, colunas: [], gradePorProdutoPosicao: {},
     });
     saleAggregate.mockResolvedValueOnce({ _min: { saleDate: new Date(Date.now() - 20 * 86_400_000) } });
+    saleFindMany.mockResolvedValue([{ storeId: "loja-a", quantidade: 60, saleDate: new Date() }]);
 
     const { getProdutoPlanejamentoDetalhe } = await import("../planejamento-estoque");
     const detalhe = await getProdutoPlanejamentoDetalhe("Camisa Polo");
@@ -549,6 +619,51 @@ describe("getProdutoPlanejamentoDetalhe — velocidadeDiaria por loja não dilui
 
     const loja = detalhe!.porLoja.find((l) => l.posicaoId === "loja-a")!;
     expect(loja.coberturaDias).toBeNull();
+  });
+
+  // Achado real em auditoria (2026-12-08): a loja específica pode ter ficado zerada no meio da
+  // janela e reabastecido, mesmo o PRODUTO como um todo sendo antigo (1ª venda há muito tempo,
+  // possivelmente noutra loja) — mesma classe de bug já corrigida no agregado por produto acima,
+  // agora também aplicada por loja.
+  it("loja específica zerou e reabasteceu há poucos dias (produto antigo): velocidade da loja usa a última zerada dela, não os dias desde a 1ª venda do produto", async () => {
+    const duzentosDiasAtras = new Date(Date.now() - 200 * 86_400_000);
+    const onzeDiasAtras = new Date(Date.now() - 11 * 86_400_000);
+    const dezDiasAtras = new Date(Date.now() - 10 * 86_400_000);
+
+    getComparacaoCompleta.mockResolvedValue({
+      variantes: [
+        baseVariante({
+          cod: "COD-1",
+          porLoja: [
+            { storeId: "loja-a", storeCode: "A", storeName: "Loja A", tipoPosicao: "loja", estoqueAtual: 5, vendasDias30: 5, vendasDias60: 5, vendasDias90: 15, velocidadeDiaria: 0, coberturaDias: null, estoqueMinimo: null, diagnostico: "sem_dado" },
+          ],
+        }),
+      ],
+      posicoes: {}, colunas: [], gradePorProdutoPosicao: {},
+    });
+    // Produto antigo (1ª venda há 200 dias, bem acima de 90) — confiavelVelocidade=true,
+    // diasComDado90Detalhe travado em 90 (teto da janela).
+    saleAggregate.mockResolvedValueOnce({ _min: { saleDate: duzentosDiasAtras } });
+    // 10un de 80 dias atrás (antes da loja zerar) + 5un de 10 dias atrás (depois do reabastecimento).
+    saleFindMany.mockResolvedValue([
+      { storeId: "loja-a", quantidade: 10, saleDate: new Date(Date.now() - 80 * 86_400_000) },
+      { storeId: "loja-a", quantidade: 5, saleDate: dezDiasAtras },
+    ]);
+    // Loja A zerou 11 dias atrás, reabasteceu 10 dias atrás (reabastecimento real).
+    stockSnapshotDiarioFindMany.mockResolvedValue([
+      { storeId: "loja-a", data: onzeDiasAtras, quantidadeDisponivel: 0 },
+      { storeId: "loja-a", data: dezDiasAtras, quantidadeDisponivel: 5 },
+    ]);
+
+    const { getProdutoPlanejamentoDetalhe } = await import("../planejamento-estoque");
+    const detalhe = await getProdutoPlanejamentoDetalhe("Camisa Polo");
+
+    const loja = detalhe!.porLoja.find((l) => l.posicaoId === "loja-a")!;
+    // vendasDias90 efetivo = só a venda pós-reabastecimento (5), nunca a venda antiga de 80 dias.
+    expect(loja.vendasDias90).toBe(5);
+    // diasComDadoEfetivo = min(90, 11) = 11 (última zerada da LOJA, não os 200 dias do produto).
+    // velocidadeDiaria = 5/11 ≈ 0,4545/dia -> coberturaDias = 5/(5/11) = 11.
+    expect(loja.coberturaDias).toBeCloseTo(11, 0);
   });
 });
 
@@ -623,10 +738,10 @@ describe("getProdutosPlanejamento — correção estoque_parado vs. lancamento_r
       .mockReset()
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([])
       // histórico: já vendeu há 400 dias (fora da janela de 90d usada pros totais, mas prova
       // que o produto é CONHECIDO do mercado, não um lançamento)
       .mockResolvedValueOnce([{ produto: "Camisa Polo", _min: { saleDate: new Date(hoje.getTime() - 400 * 86_400_000) } }]);
+    saleFindMany.mockReset().mockResolvedValue([]); // vendasDias90 = 0
     // Produção "recente" (reposição) não deveria importar: já vendeu antes é suficiente pra NUNCA
     // ser lancamento_recente (ver calcularRecemLancado: primeiraVenda != null -> sempre false).
     productionOrderGroupBy.mockResolvedValue([

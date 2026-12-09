@@ -120,11 +120,20 @@ export async function getProdutosPlanejamento(filtro: ComparacaoFiltro = {}): Pr
 
   const produtos = [...porProduto.keys()];
   const todosCods = [...new Set(variantes.map((v) => v.cod))];
+  const codToProduto = new Map<string, string>();
+  for (const acc of porProduto.values()) for (const cod of acc.cods) codToProduto.set(cod, acc.produto);
 
-  const [v30, v60, v90, historico, pedidosAberto, producoesPorProduto] = await Promise.all([
+  const [v30, v60, v90Rows, historico, pedidosAberto, producoesPorProduto, snapshotsDiarios] = await Promise.all([
     prisma.sale.groupBy({ by: ["produto"], where: { status: { not: "Cancelada" }, produto: { in: produtos }, saleDate: { gte: desde(30) } }, _sum: { quantidade: true } }),
     prisma.sale.groupBy({ by: ["produto"], where: { status: { not: "Cancelada" }, produto: { in: produtos }, saleDate: { gte: desde(60) } }, _sum: { quantidade: true } }),
-    prisma.sale.groupBy({ by: ["produto"], where: { status: { not: "Cancelada" }, produto: { in: produtos }, saleDate: { gte: desde(90) } }, _sum: { quantidade: true } }),
+    // findMany (não groupBy/_sum) de propósito: precisamos do saleDate de cada venda pra poder
+    // descartar, por produto, as que aconteceram ANTES da última zerada com reabastecimento real
+    // (ver ultimaZeradaByProduto abaixo) — achado 2026-12-08, mesmo padrão já corrigido em
+    // getReplenishmentPorVendas (estoque.ts, commit d4253ccc) e distribuicao-estoque.ts.
+    prisma.sale.findMany({
+      where: { status: { not: "Cancelada" }, produto: { in: produtos }, saleDate: { gte: desde(90) } },
+      select: { produto: true, quantidade: true, saleDate: true },
+    }),
     prisma.sale.groupBy({ by: ["produto"], where: { status: { not: "Cancelada" }, produto: { in: produtos } }, _min: { saleDate: true } }),
     getPedidosEmAbertoPorCod(todosCods),
     // Correção "estoque_parado" vs. "lancamento_recente" (ver diagnosticarVariante/
@@ -136,13 +145,56 @@ export async function getProdutosPlanejamento(filtro: ComparacaoFiltro = {}): Pr
       where: { produto: { in: produtos }, status: "Finalizado", dataFinalizacaoProducao: { not: null } },
       _min: { dataFinalizacaoProducao: true },
     }),
+    // Achado real em auditoria (2026-12-08): produto que ficou com ESTOQUE TOTAL zerado no meio
+    // da janela de 90 dias (soma de todas as posições/cods) e reabasteceu tinha a venda recente
+    // diluída pelos dias zerados — mesma classe de bug já corrigida em estoque.ts/
+    // distribuicao-estoque.ts, nunca aplicada aqui (este arquivo não usava StockSnapshotDiario).
+    prisma.stockSnapshotDiario.findMany({
+      where: { cod: { in: todosCods }, data: { gte: desde(90) } },
+      select: { cod: true, data: true, quantidadeDisponivel: true },
+    }),
   ]);
 
   const v30ByProduto = new Map(v30.map((r) => [r.produto, r._sum.quantidade ?? 0]));
   const v60ByProduto = new Map(v60.map((r) => [r.produto, r._sum.quantidade ?? 0]));
-  const v90ByProduto = new Map(v90.map((r) => [r.produto, r._sum.quantidade ?? 0]));
   const primeiraVendaByProduto = new Map(historico.map((r) => [r.produto, r._min.saleDate]));
   const primeiraProducaoByProduto = new Map(producoesPorProduto.map((r) => [r.produto, r._min.dataFinalizacaoProducao]));
+
+  // Estoque diário TOTAL do produto (soma de todas as posições/cods) por dia — pra achar a última
+  // zerada relevante (zero seguido de reabastecimento real DEPOIS, na série). Mesmo algoritmo de
+  // estoque.ts/distribuicao-estoque.ts, agregado por produto em vez de por posição isolada.
+  const estoqueDiarioPorProduto = new Map<string, Map<number, number>>();
+  for (const s of snapshotsDiarios) {
+    const produto = codToProduto.get(s.cod);
+    if (!produto) continue;
+    const porDia = estoqueDiarioPorProduto.get(produto) ?? new Map<number, number>();
+    const dataMs = s.data.getTime();
+    porDia.set(dataMs, (porDia.get(dataMs) ?? 0) + s.quantidadeDisponivel);
+    estoqueDiarioPorProduto.set(produto, porDia);
+  }
+  const ultimaZeradaByProduto = new Map<string, Date>();
+  for (const [produto, porDia] of estoqueDiarioPorProduto) {
+    const ordenado = [...porDia.entries()].sort((a, b) => a[0] - b[0]);
+    let houveReabastecimentoDepois = false;
+    for (let i = ordenado.length - 1; i >= 0; i--) {
+      const [dataMs, qtd] = ordenado[i];
+      if (qtd > 0) {
+        houveReabastecimentoDepois = true;
+        continue;
+      }
+      if (houveReabastecimentoDepois) {
+        ultimaZeradaByProduto.set(produto, new Date(dataMs));
+        break;
+      }
+    }
+  }
+
+  const v90ByProduto = new Map<string, number>();
+  for (const r of v90Rows) {
+    const corte = ultimaZeradaByProduto.get(r.produto);
+    if (corte && r.saleDate <= corte) continue;
+    v90ByProduto.set(r.produto, (v90ByProduto.get(r.produto) ?? 0) + (r.quantidade ?? 0));
+  }
 
   const resultado: ProdutoPlanejamento[] = [];
   for (const acc of porProduto.values()) {
@@ -158,7 +210,14 @@ export async function getProdutosPlanejamento(filtro: ComparacaoFiltro = {}): Pr
     // incompleto — dividido pelos 90 dias CHEIOS, diluindo a velocidade real (ex: produto lançado
     // há 20 dias vendendo 60un mostrava "0,67/dia" em vez de "3/dia"). Divide pelo nº real de dias
     // de histórico (nunca mais que 90), nunca pelos 90 dias fixos quando o produto é mais novo.
-    const diasComDado90 = Math.min(diasHistoricoDisponivel, 90);
+    //
+    // Correção 2026-12-08 (auditoria pós-fix): "dias de histórico" sozinho não sabe se o produto
+    // teve ESTOQUE DISPONÍVEL durante esse tempo todo — produto que ficou zerado no meio da
+    // janela e reabasteceu tinha a venda recente diluída pelos dias zerados. ultimaZeradaByProduto
+    // (já respeitado no numerador vendasDias90ByProduto acima) também limita o denominador aqui.
+    const ultimaZerada = ultimaZeradaByProduto.get(acc.produto);
+    const diasDesdeUltimaZerada = ultimaZerada ? Math.floor((agora().getTime() - ultimaZerada.getTime()) / 86_400_000) : null;
+    const diasComDado90 = Math.min(diasHistoricoDisponivel, diasDesdeUltimaZerada ?? Infinity, 90);
     const velocidadeDiaria = confiavel && vendasDias90 > 0 ? vendasDias90 / diasComDado90 : 0;
     const coberturaDias = velocidadeDiaria > 0 ? Math.round((acc.estoqueTotal / velocidadeDiaria) * 10) / 10 : null;
     // Correção "estoque_parado" vs. "lancamento_recente" (achado da auditoria de Fase 1, §3.1):
@@ -310,7 +369,17 @@ export async function getProdutoPlanejamentoDetalhe(
   }
   const to = new Date();
   const from = new Date(to.getTime() - 90 * 86_400_000);
-  const [evolucaoVendas, pedidosAberto, recBS, recDrop, primeiraVendaProduto, primeiraProducaoProduto] = await Promise.all([
+  const [
+    evolucaoVendas,
+    pedidosAberto,
+    recBS,
+    recDrop,
+    primeiraVendaProduto,
+    primeiraProducaoProduto,
+    vendaRowsPorLoja,
+    returnAggPorLoja,
+    snapshotsDiariosPorLoja,
+  ] = await Promise.all([
     getDailySalesByProduto({ storeIds: filtro.storeIdsPermitidas, from, to }, produto),
     getPedidosEmAbertoPorCod(cods),
     getRecomendacoesBestSeller({ grupoIn: [grupo] }),
@@ -321,6 +390,25 @@ export async function getProdutoPlanejamentoDetalhe(
     prisma.productionOrder.aggregate({
       where: { produto, status: "Finalizado", dataFinalizacaoProducao: { not: null } },
       _min: { dataFinalizacaoProducao: true },
+    }),
+    // Achado real em auditoria (2026-12-08): a venda por loja (l.vendasDias90, vinda de
+    // getComparacaoCompleta) é BRUTA, dividida por um diasComDado90Detalhe que não sabe se
+    // AQUELA loja específica teve estoque disponível o tempo todo — mesma classe de bug já
+    // corrigida no agregado acima. findMany (não groupBy/_sum) de propósito, pra poder descartar
+    // por loja as vendas ANTES da última zerada daquela loja específica (ver
+    // ultimaZeradaByLoja abaixo). Escopo: só "loja" (não "cd_site" — ver comentário mais abaixo).
+    prisma.sale.findMany({
+      where: { status: { not: "Cancelada" }, cod: { in: cods }, saleDate: { gte: from, lte: to } },
+      select: { storeId: true, quantidade: true, saleDate: true },
+    }),
+    prisma.return.groupBy({
+      by: ["storeId"],
+      where: { status: { not: "Cancelada" }, cod: { in: cods }, returnDate: { gte: from, lte: to } },
+      _sum: { quantidade: true },
+    }),
+    prisma.stockSnapshotDiario.findMany({
+      where: { cod: { in: cods }, data: { gte: from } },
+      select: { storeId: true, data: true, quantidadeDisponivel: true },
     }),
   ]);
 
@@ -342,16 +430,65 @@ export async function getProdutoPlanejamentoDetalhe(
   const confiavelVelocidade = diasHistoricoProduto >= MIN_DIAS_HISTORICO_CONFIAVEL;
   const diasComDado90Detalhe = Math.min(diasHistoricoProduto, 90);
 
+  // Última zerada POR LOJA (storeId) — mesmo algoritmo de getProdutosPlanejamento/estoque.ts/
+  // distribuicao-estoque.ts: um dia zerado só conta como relevante se existir reabastecimento
+  // real DEPOIS dele na série. Agregado por storeId (soma de todos os cods do produto naquela
+  // loja no mesmo dia), não por cod isolado — consistente com porLojaMap acima.
+  const estoqueDiarioPorLoja = new Map<string, Map<number, number>>();
+  for (const s of snapshotsDiariosPorLoja) {
+    const porDia = estoqueDiarioPorLoja.get(s.storeId) ?? new Map<number, number>();
+    const dataMs = s.data.getTime();
+    porDia.set(dataMs, (porDia.get(dataMs) ?? 0) + s.quantidadeDisponivel);
+    estoqueDiarioPorLoja.set(s.storeId, porDia);
+  }
+  const ultimaZeradaByLoja = new Map<string, Date>();
+  for (const [storeId, porDia] of estoqueDiarioPorLoja) {
+    const ordenado = [...porDia.entries()].sort((a, b) => a[0] - b[0]);
+    let houveReabastecimentoDepois = false;
+    for (let i = ordenado.length - 1; i >= 0; i--) {
+      const [dataMs, qtd] = ordenado[i];
+      if (qtd > 0) {
+        houveReabastecimentoDepois = true;
+        continue;
+      }
+      if (houveReabastecimentoDepois) {
+        ultimaZeradaByLoja.set(storeId, new Date(dataMs));
+        break;
+      }
+    }
+  }
+
+  // vendasDias90 recalculado por loja, respeitando o corte da última zerada — só pra posições
+  // "loja". CD/Site fica de fora de propósito: l.vendasDias90 ali já embute a demanda das lojas
+  // como proxy de giro real (vendasEfetivasCdSite, distribuicao-estoque.ts), que uma query direta
+  // por storeId não reproduziria sem duplicar aquela lógica — mesmo escopo já usado no fix de
+  // hoje em distribuicao-estoque.ts (velocidadeDiaria), que também deixou cd_site de fora.
+  const vendasDias90BrutoPorLoja = new Map<string, number>();
+  for (const r of vendaRowsPorLoja) {
+    const corte = ultimaZeradaByLoja.get(r.storeId);
+    if (corte && r.saleDate <= corte) continue;
+    vendasDias90BrutoPorLoja.set(r.storeId, (vendasDias90BrutoPorLoja.get(r.storeId) ?? 0) + r.quantidade);
+  }
+  const returnByLoja = new Map(returnAggPorLoja.map((r) => [r.storeId, r._sum.quantidade ?? 0]));
+  const vendasDias90CorrigidoPorLoja = new Map<string, number>();
+  for (const [storeId, bruto] of vendasDias90BrutoPorLoja) {
+    vendasDias90CorrigidoPorLoja.set(storeId, Math.max(0, bruto - (returnByLoja.get(storeId) ?? 0)));
+  }
+
   const porLoja: LojaDetalhe[] = [...porLojaMap.values()]
     .map((l) => {
-      const velocidadeDiaria = confiavelVelocidade && l.vendasDias90 > 0 ? l.vendasDias90 / diasComDado90Detalhe : 0;
+      const vendasDias90Efetivo = l.tipoPosicao === "loja" ? vendasDias90CorrigidoPorLoja.get(l.posicaoId) ?? 0 : l.vendasDias90;
+      const ultimaZeradaLoja = l.tipoPosicao === "loja" ? ultimaZeradaByLoja.get(l.posicaoId) : undefined;
+      const diasDesdeUltimaZeradaLoja = ultimaZeradaLoja ? Math.floor((to.getTime() - ultimaZeradaLoja.getTime()) / 86_400_000) : null;
+      const diasComDadoEfetivo = Math.min(diasComDado90Detalhe, diasDesdeUltimaZeradaLoja ?? Infinity);
+      const velocidadeDiaria = confiavelVelocidade && vendasDias90Efetivo > 0 ? vendasDias90Efetivo / diasComDadoEfetivo : 0;
       const coberturaDias = velocidadeDiaria > 0 ? Math.round((l.estoqueAtual / velocidadeDiaria) * 10) / 10 : null;
       const diagnostico = diagnosticarVariante(
-        { estoqueAtual: l.estoqueAtual, vendasDias30: l.vendasDias30, vendasDias90: l.vendasDias90, velocidadeDiaria, coberturaDias },
+        { estoqueAtual: l.estoqueAtual, vendasDias30: l.vendasDias30, vendasDias90: vendasDias90Efetivo, velocidadeDiaria, coberturaDias },
         l.tipoPosicao,
         { recemLancado }
       );
-      return { posicaoId: l.posicaoId, posicaoNome: l.posicaoNome, tipoPosicao: l.tipoPosicao, estoqueAtual: l.estoqueAtual, vendasDias30: l.vendasDias30, vendasDias90: l.vendasDias90, coberturaDias, diagnostico };
+      return { posicaoId: l.posicaoId, posicaoNome: l.posicaoNome, tipoPosicao: l.tipoPosicao, estoqueAtual: l.estoqueAtual, vendasDias30: l.vendasDias30, vendasDias90: vendasDias90Efetivo, coberturaDias, diagnostico };
     })
     .sort((a, b) => a.posicaoNome.localeCompare(b.posicaoNome, "pt-BR"));
 
