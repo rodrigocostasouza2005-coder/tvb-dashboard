@@ -1452,24 +1452,25 @@ async function doSync() {
 
   const [results, ordensProducaoResult, totalClientes] = await Promise.all([
     (async () => {
-      // Mitigação (2026-12-09) tentada e REVERTIDA no mesmo incidente: trocar pra sequencial (1
-      // loja por vez) reduziu o tempo de espera por 429 (Retry-After caiu de 45-54s pra 4s depois
-      // dos outros 2 fixes — concorrência de detalhe em dapic.ts e intervalo entre páginas), mas
-      // criou um problema PIOR: leblon (158s) + rio-sul (141s) sequenciais sozinhas já estouraram
-      // os 300s, e barra/cd-atacado NUNCA chegaram a tentar (soma em vez de máximo). Voltado pra
-      // paralelo com stagger — mesmo padrão de antes de 2026-12-08, agora com bem menos contenção
-      // real no rate limit do DAPIC graças aos outros 2 fixes, então o ganho de "cada loja sem
-      // concorrência" deixou de compensar o custo de somar os tempos em vez de pegar o máximo.
-      const outrosResultados = await Promise.all(
-        outrasLojas.map((client, i) =>
-          sleep(i * STAGGER_MS).then(async () => {
-            const t0 = Date.now();
-            const r = await syncOneClient(client);
-            console.log(`[doSync] loja ${client.label} levou ${Date.now() - t0}ms`);
-            return r;
-          })
-        )
-      );
+      // Mitigação (2026-12-09, decisão final do incidente): testamos os dois lados e o paralelo
+      // (mesmo com stagger de 8s) perde. Revertido pra paralelo às 14:40 UTC, o cron das 15:00
+      // rodou e voltou a bater 429 pesado (Retry-After 34-45s) com leblon/barra/rio-sul batendo
+      // /armazenadores/produtos quase juntas — contenção real do lado do DAPIC entre tokens
+      // diferentes, não só limite por token. Voltado pra sequencial (1 loja por vez, nunca 2 ao
+      // mesmo tempo): o risco já conhecido é leblon+rio-sul sozinhas poderem somar perto dos 300s
+      // e barra/cd-atacado não rodarem NESSE ciclo — mas cada syncOneClient já grava
+      // StockSnapshot/Sale/Return da própria loja assim que termina (syncEstoque/syncVendas/
+      // syncFaturas fazem upsert direto, não esperam o doSync inteiro acabar), então mesmo um
+      // corte por timeout no meio preserva o progresso real de quem já rodou — losses parciais,
+      // nunca zero-de-tudo como o paralelo acabou de demonstrar. As lojas que não couberem neste
+      // ciclo pegam no próximo cron (5x/dia) ou no self-heal.
+      const outrosResultados: ResultadoLoja[] = [];
+      for (const client of outrasLojas) {
+        const t0 = Date.now();
+        const r = await syncOneClient(client);
+        console.log(`[doSync] loja ${client.label} levou ${Date.now() - t0}ms`);
+        outrosResultados.push(r);
+      }
       let cdResultado: ResultadoLoja[] = [];
       if (cdAtacadoClient) {
         const t0 = Date.now();
