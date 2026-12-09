@@ -239,7 +239,13 @@ export class DapicClient {
       });
     } catch (err) {
       if (attempt <= 5) {
-        await sleep(1000 * 2 ** attempt);
+        const waitMs = 1000 * 2 ** attempt;
+        // Observabilidade (2026-12-08, incidente real): sync levando 200s+ sem nenhum log
+        // explicando onde o tempo foi — este retry (erro de rede/timeout) e o de 429 abaixo
+        // nunca logavam nada antes. Agora loga pra confirmar com certeza se é isso que está
+        // consumindo o orçamento de 300s, em vez de ficar só suspeitando.
+        console.warn(`[dapic] ${path} (${this.label}) erro de rede, retry ${attempt}/5 em ${waitMs}ms: ${err instanceof Error ? err.message : String(err)}`);
+        await sleep(waitMs);
         return this.fetch<T>(path, params, attempt + 1);
       }
       throw err;
@@ -248,6 +254,7 @@ export class DapicClient {
     if (response.status === 429 && attempt <= 5) {
       const retryAfter = Number(response.headers.get("Retry-After"));
       const waitMs = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 1000 * 2 ** attempt;
+      console.warn(`[dapic] ${path} (${this.label}) 429, retry ${attempt}/5 em ${waitMs}ms (Retry-After=${response.headers.get("Retry-After") ?? "ausente"})`);
       await sleep(waitMs);
       return this.fetch<T>(path, params, attempt + 1);
     }
