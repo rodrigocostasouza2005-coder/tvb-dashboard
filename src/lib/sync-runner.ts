@@ -1423,15 +1423,16 @@ async function doSync() {
     }
   }
 
-  // cd-atacado (Site+Atacado, ~14k linhas de estoque, 3x maior que cada loja física) rodava em
-  // paralelo com as outras 3 e travava todo mundo junto — medido em 2026-08-12: isolado leva
-  // ~130s, mas junto com as outras 3 passava de 260s (quase estourando os 300s da Vercel), e as
-  // 3 pequenas juntas SEM ela levam só ~87s (eram 126-200s cada rodando junto com ela). Parece
-  // ser contenção real do lado do DAPIC quando os 4 tokens batem ao mesmo tempo, não só volume
-  // de dado. Separado em duas fases sequenciais (cd-atacado sozinho, depois as 3 pequenas juntas)
-  // — soma ~217s em vez de ~270-280s, com bem mais folga do limite.
+  // cd-atacado tinha fase própria sequencial (rodava SEMPRE sozinho, depois das outras 3) porque,
+  // na época em que todas rodavam em PARALELO, concorrência entre os 4 tokens causava contenção
+  // real do lado do DAPIC (medido em 2026-08-12: ~217s em 2 fases vs ~270-280s com os 4 juntos).
+  // Essa razão não existe mais — hoje (2026-12-09) tudo roda sequencial, nunca 2 ao mesmo tempo —
+  // então cd-atacado foi dobrado pro MESMO pool com prioridade por desatualização (abaixo), em
+  // vez de ter uma fase fixa separada que sempre rodava por último.
+  const outrasLojas = clients;
+  // Ainda usado abaixo só por syncClientes/syncParcelas (dado de cliente/inadimplência, não
+  // estoque/vendas) — essas duas continuam exclusivas do token cd-atacado, fora do pool acima.
   const cdAtacadoClient = clients.find((c) => c.label === "cd-atacado");
-  const outrasLojas = clients.filter((c) => c.label !== "cd-atacado");
 
   // Escalona o 1º request de cada token — só pesa quando o cache de token (DapicTokenCache) está
   // frio pros 5 de una vez (1ª sync depois do deploy, ou depois de ~24h quando todos os tokens
@@ -1471,8 +1472,27 @@ async function doSync() {
       // StockSnapshotDiario.syncedAt: leblon e rio-sul com dado de hoje, barra ainda com dado de
       // 2026-12-08 depois de várias tentativas). Reordenado por "quem está mais desatualizado
       // primeiro" (usa ArmazemConhecido, já conhecido sem chamada nova à API, pra achar os Store
-      // dessa loja e o syncedAt mais recente) — assim a loja que ficou de fora numa tentativa
+      // dessa loja e o syncedAt mais recente) — assim a posição que ficou de fora numa tentativa
       // ganha prioridade na próxima, em vez de nunca rodar.
+      //
+      // Achado real seguinte (mesmo dia, mesmo ciclo): a ordenação por justiça não é suficiente
+      // sozinha — medido em produção que 2 posições pequenas já somam ~280s (barra 138s + leblon
+      // 143s), e com 4 posições no total (3 lojas físicas + cd-atacado, todas ~130-150s cada) a
+      // SOMA de qualquer 3 ou 4 delas sempre passa de 300s. Isso significa que o SyncLog agregado
+      // (que só é gravado DEPOIS de todas as posições tentadas) NUNCA era alcançado — mesmo com
+      // dado real fresco gravado por baixo (upsert direto em syncEstoque/syncVendas/syncFaturas),
+      // o status "Último sync" do painel ficava preso pra sempre, porque o código que grava
+      // SyncLog nunca rodava antes do timeout matar a function. Limitado explicitamente a
+      // MAX_POSICOES_POR_TENTATIVA=2 por chamada — cabe com folga (~280-300s de 300s, incluindo o
+      // resto do Promise.all) e garante que o SyncLog seja gravado em TODA tentativa, mesmo que só
+      // cubra 2 das 4 posições. As 2 que sobrarem ganham prioridade máxima na próxima tentativa
+      // (rotação por desatualização, acima) — os 5 crons diários (não gated por staleness) mais o
+      // self-heal cobrem as 4 posições em rotação ao longo do dia. Trade-off aceito: como o
+      // self-heal só olha o SyncLog agregado (não por posição), um ciclo que cobre só 2 das 4
+      // "parece sucesso completo" pro self-heal e ele pode ficar até 5h sem tentar de novo — mas
+      // os crons fixos (5x/dia, incondicionais) garantem que as outras 2 ainda rodam em menos de
+      // ~5h na prática, então nenhuma posição fica morta pra sempre, só mais lenta pra convergir.
+      const MAX_POSICOES_POR_TENTATIVA = 2;
       const prioridadeOutrasLojas = await Promise.all(
         outrasLojas.map(async (client) => {
           const armazens = await prisma.armazemConhecido.findMany({
@@ -1499,7 +1519,8 @@ async function doSync() {
       );
       const outrasLojasOrdenadas = prioridadeOutrasLojas
         .sort((a, b) => a.ultimoSyncedAt.getTime() - b.ultimoSyncedAt.getTime())
-        .map((p) => p.client);
+        .map((p) => p.client)
+        .slice(0, MAX_POSICOES_POR_TENTATIVA);
       const outrosResultados: ResultadoLoja[] = [];
       for (const client of outrasLojasOrdenadas) {
         const t0 = Date.now();
@@ -1507,14 +1528,7 @@ async function doSync() {
         console.log(`[doSync] loja ${client.label} levou ${Date.now() - t0}ms`);
         outrosResultados.push(r);
       }
-      let cdResultado: ResultadoLoja[] = [];
-      if (cdAtacadoClient) {
-        const t0 = Date.now();
-        const r = await syncOneClient(cdAtacadoClient);
-        console.log(`[doSync] loja ${cdAtacadoClient.label} levou ${Date.now() - t0}ms`);
-        cdResultado = [r];
-      }
-      return [...outrosResultados, ...cdResultado];
+      return outrosResultados;
     })(),
     // Não fatal: se o token da matriz ainda não estiver configurado (ex: só em dev, não em
     // produção), syncOrdensProducao devolve 0 sem quebrar o resto da sync. Achado na auditoria de
