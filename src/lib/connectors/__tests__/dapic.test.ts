@@ -157,6 +157,9 @@ describe("login/cache de token", () => {
 });
 
 describe("fetchAllPages (via fetchArmazenadores) — percorre todas as páginas sem corte prematuro", () => {
+  // Timeout explícito (2026-12-09): fetchAllPages agora espera 3s reais entre páginas (achado do
+  // incidente de rate limit do DAPIC, ver sleep() em fetchAllPages/dapic.ts) — 3 páginas = 2
+  // esperas reais de 3s, acima do timeout padrão de 5s do Vitest.
   it("3 páginas: acumula os Dados das 3 antes de devolver, não para na primeira", async () => {
     const fetchMock = fetch as unknown as ReturnType<typeof vi.fn>;
     fetchMock
@@ -172,7 +175,7 @@ describe("fetchAllPages (via fetchArmazenadores) — percorre todas as páginas 
     expect(resultado.map((r) => r.Id)).toEqual([1, 2, 3]);
     // login (1) + 3 páginas = 4 chamadas de fetch — nenhuma pulada, nenhuma repetida.
     expect(fetchMock).toHaveBeenCalledTimes(4);
-  });
+  }, 10_000);
 
   it("1 página só (TotalPaginas=1): não faz uma 2ª chamada desnecessária", async () => {
     const fetchMock = fetch as unknown as ReturnType<typeof vi.fn>;
@@ -218,7 +221,7 @@ describe("fetchAllPages — resposta parcial/erro no meio da lista (ex: falha na
     // Nenhuma chamada da página 4/5 é feita — confirma que o loop parou no erro, não que
     // continuou e descartou o resultado depois.
     expect(fetchMock).toHaveBeenCalledTimes(4); // login + página 1 + página 2 + página 3 (que falhou)
-  });
+  }, 10_000); // 2 esperas reais de 3s entre páginas (ver nota de timeout acima)
 
   it("confirma a implicação pro pipeline: como fetchAllPages só retorna DEPOIS de juntar todas as páginas, um erro no meio significa que a função de sync (syncVendas/syncEstoque/etc) nunca chega a montar os dados pra persistir — é tudo-ou-nada por endpoint, não um corte parcial silencioso", async () => {
     const fetchMock = fetch as unknown as ReturnType<typeof vi.fn>;

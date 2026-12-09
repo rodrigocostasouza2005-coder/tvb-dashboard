@@ -298,7 +298,12 @@ export class DapicClient {
       });
       all.push(...page.Dados);
       if (pagina >= page.TotalPaginas) break;
-      await sleep(150); // evita 429 (rate limit) em listas grandes e paginadas
+      // Subido de 150ms pra 3s (2026-12-09, incidente real): mesmo depois de eliminar as rajadas
+      // de /vendaspdv e /faturas (mapWithConcurrency), /armazenadores/produtos continuava
+      // recebendo 429 sozinho — 150ms entre páginas ainda é rajada rápida demais pro rate limit
+      // observado (Retry-After de até 54s, sugerindo limite estrito tipo N req/minuto). Custo de
+      // tempo pequeno (poucas páginas por loja, ~3 hoje) frente ao que um 429 custa.
+      await sleep(3_000);
       pagina++;
     }
     return all;
