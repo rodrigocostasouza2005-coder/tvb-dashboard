@@ -92,12 +92,27 @@ export function sleep(ms: number) {
 // com várias dezenas de vendas dispararia todas as chamadas de uma vez, arriscando 429 em cascata.
 // Volume real medido em 2026-10-01 (janela de 1 dia, todas as lojas): no máximo ~30 vendas/loja,
 // então mesmo um limite baixo como esse não vira gargalo de tempo de sync.
-export async function mapWithConcurrency<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+//
+// Mitigação (2026-12-09, incidente real): os 2 usos deste helper (syncVendas com limit=8,
+// syncFaturas com limit=16) disparavam até 16 chamadas de detalhe (/vendaspdv/{id},
+// /faturas/{id}) PRATICAMENTE NO MESMO MILISSEGUNDO, sem nenhum intervalo entre elas — log real
+// confirmou vários desses IDs recebendo 429 no mesmo timestamp. Retry-After do DAPIC chegou a
+// 45-54s, sugerindo um limite de taxa estrito (provável N req/minuto) — rajada de 8-16 de uma vez
+// provavelmente já excede isso de cara. delayMs (padrão 250ms) espaça cada chamada de cada worker
+// — combinado com limit baixo nas 2 chamadas, evita a rajada sem custar tempo relevante (mesmo
+// ~30 vendas/loja: 30×250ms=7,5s, muito menor que os 45-54s perdidos por 429 repetido).
+export async function mapWithConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  fn: (item: T) => Promise<R>,
+  delayMs = 250
+): Promise<R[]> {
   const results: R[] = new Array(items.length);
   let next = 0;
   async function worker() {
     while (next < items.length) {
       const i = next++;
+      if (i > 0) await sleep(delayMs);
       results[i] = await fn(items[i]);
     }
   }

@@ -296,6 +296,10 @@ export async function syncVendas(
   // venda fechada com item de Venda/Devolução, buscada com concorrência limitada (volume medido em
   // 2026-10-01: no máximo ~30 vendas distintas/loja num dia, então nem um limite baixo vira
   // gargalo de tempo). Pulado pra vendas que só têm Brinde (tabelaPreco não é usado ali).
+  // Mitigação (2026-12-09, incidente real): concorrência 8 disparava rajadas de /vendaspdv/{id}
+  // quase simultâneas, confirmadas no log recebendo 429 no mesmo milissegundo. Reduzido pra 1
+  // (sequencial, com o novo intervalo padrão de mapWithConcurrency) — custo de tempo irrelevante
+  // dado o volume baixo (~30/loja), muito menor que os 45-54s perdidos por 429 repetido.
   const vendasComItemRelevante = vendasPdv.filter(
     (v) =>
       v.Status === "Fechada" &&
@@ -303,7 +307,7 @@ export async function syncVendas(
       v.Produtos.some((item) => (item.Tipo === "Venda" && contaVendaDoPdv) || item.Tipo === "Devolução")
   );
   const tabelaPrecoRealPorVenda = new Map<number, string | null>(
-    await mapWithConcurrency(vendasComItemRelevante, 8, async (v) => {
+    await mapWithConcurrency(vendasComItemRelevante, 1, async (v) => {
       const detalhe = await client.fetchVendaPdvDetalhe(v.Id).catch(() => null);
       return [v.Id, parseTabelaPrecosLabel(detalhe?.TabelaPrecos)] as const;
     })
@@ -755,7 +759,16 @@ export async function syncFaturas(
   // sob volume pós-Black Friday. O client DAPIC já tem retry/backoff pra 429 (ver
   // waitMsFromDapicError, dapic.ts) — um 429 ocasional sob concorrência maior só atrasa aquela
   // chamada específica, não derruba a sync.
-  await mapWithConcurrency(faturasFechadas, 16, async (fatura) => {
+  //
+  // Reduzido pra 6 (2026-12-09, incidente real): 16 (e os 8 do syncVendas, ver acima) disparavam
+  // rajadas de chamadas de detalhe quase simultâneas, confirmadas no log recebendo 429 no mesmo
+  // milissegundo (Retry-After de 45-54s do DAPIC — rate limit estrito, cada 429 custa muito mais
+  // que o tempo que a concorrência economiza). Não reduzido pra 1 como em syncVendas de propósito:
+  // volume aqui pode ser ordens de magnitude maior (centenas/milhares de faturas/dia, ver achado
+  // acima) — 6 é um meio-termo entre não reintroduzir o gargalo de 2026-11-26 (que motivou subir
+  // de 8 pra 16) e não martelar o rate limit como 16 fazia. Ajustar de novo com dado real se
+  // ainda estourar.
+  await mapWithConcurrency(faturasFechadas, 6, async (fatura) => {
     const [produtos, detalhe] = await Promise.all([
       client.fetchFaturaProdutos(fatura.Id),
       // Tabela de preço REAL da fatura inteira (ver parseTabelaPrecosLabel, dapic.ts) — se a
