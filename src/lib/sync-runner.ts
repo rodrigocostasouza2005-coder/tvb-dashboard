@@ -1439,16 +1439,21 @@ async function doSync() {
 
   const [results, ordensProducaoResult, totalClientes] = await Promise.all([
     (async () => {
-      const outrosResultados = await Promise.all(
-        outrasLojas.map((client, i) =>
-          sleep(i * STAGGER_MS).then(async () => {
-            const t0 = Date.now();
-            const r = await syncOneClient(client);
-            console.log(`[doSync] loja ${client.label} levou ${Date.now() - t0}ms`);
-            return r;
-          })
-        )
-      );
+      // Mitigação (2026-12-09, mesmo incidente de 2026-12-08 continuando): log novo confirmou
+      // com certeza que o DAPIC devolve 429 com Retry-After de 45-54s em /armazenadores/produtos
+      // pras 3 lojas (leblon/barra/rio-sul) quase no MESMO segundo, sustentado por minutos — forte
+      // indício de que o limite de taxa é compartilhado entre tokens (não por loja), e rodar as 3
+      // em paralelo (mesmo com stagger de 8s) faz elas disputarem o mesmo teto ao mesmo tempo.
+      // Trocado pra sequencial (1 loja por vez, nunca 2 ao mesmo tempo) — mais lento no caso
+      // normal (soma em vez de máximo), mas dá a cada loja uma janela sem concorrência pra passar
+      // pelo rate limit, em vez de todas ficarem retentando ao mesmo tempo indefinidamente.
+      const outrosResultados: ResultadoLoja[] = [];
+      for (const client of outrasLojas) {
+        const t0 = Date.now();
+        const r = await syncOneClient(client);
+        console.log(`[doSync] loja ${client.label} levou ${Date.now() - t0}ms`);
+        outrosResultados.push(r);
+      }
       let cdResultado: ResultadoLoja[] = [];
       if (cdAtacadoClient) {
         const t0 = Date.now();
