@@ -26,6 +26,10 @@ async function main() {
   const agora = new Date();
   console.log("\n=== Agora (UTC) ===");
   console.log(agora.toISOString());
+
+  const lock = await prisma.syncLock.findUnique({ where: { id: "sync" } });
+  console.log("\n=== SyncLock (tentativas, mesmo as que morreram sem SyncLog) ===");
+  console.log(lock ? JSON.stringify(lock, null, 2) : "NENHUM");
 }
 
 main()
