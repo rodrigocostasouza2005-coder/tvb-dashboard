@@ -1464,8 +1464,44 @@ async function doSync() {
       // corte por timeout no meio preserva o progresso real de quem já rodou — losses parciais,
       // nunca zero-de-tudo como o paralelo acabou de demonstrar. As lojas que não couberem neste
       // ciclo pegam no próximo cron (5x/dia) ou no self-heal.
+      //
+      // Achado real (2026-12-09, mesmo dia): isso não é justo sozinho — a ordem de outrasLojas é
+      // sempre a mesma (vem de DAPIC_CREDENTIALS), então leblon+rio-sul SEMPRE corriam primeiro e
+      // SEMPRE consumiam o orçamento, e barra ficava faminta em TODO ciclo (confirmado via
+      // StockSnapshotDiario.syncedAt: leblon e rio-sul com dado de hoje, barra ainda com dado de
+      // 2026-12-08 depois de várias tentativas). Reordenado por "quem está mais desatualizado
+      // primeiro" (usa ArmazemConhecido, já conhecido sem chamada nova à API, pra achar os Store
+      // dessa loja e o syncedAt mais recente) — assim a loja que ficou de fora numa tentativa
+      // ganha prioridade na próxima, em vez de nunca rodar.
+      const prioridadeOutrasLojas = await Promise.all(
+        outrasLojas.map(async (client) => {
+          const armazens = await prisma.armazemConhecido.findMany({
+            where: { clientLabel: client.label },
+            select: { dapicArmazenadorId: true },
+          });
+          const storeIds = armazens.length
+            ? (
+                await prisma.store.findMany({
+                  where: { dapicArmazenadorId: { in: armazens.map((a) => a.dapicArmazenadorId) } },
+                  select: { id: true },
+                })
+              ).map((s) => s.id)
+            : [];
+          const ultimo = storeIds.length
+            ? await prisma.stockSnapshotDiario.findFirst({
+                where: { storeId: { in: storeIds } },
+                orderBy: { syncedAt: "desc" },
+                select: { syncedAt: true },
+              })
+            : null;
+          return { client, ultimoSyncedAt: ultimo?.syncedAt ?? new Date(0) };
+        })
+      );
+      const outrasLojasOrdenadas = prioridadeOutrasLojas
+        .sort((a, b) => a.ultimoSyncedAt.getTime() - b.ultimoSyncedAt.getTime())
+        .map((p) => p.client);
       const outrosResultados: ResultadoLoja[] = [];
-      for (const client of outrasLojas) {
+      for (const client of outrasLojasOrdenadas) {
         const t0 = Date.now();
         const r = await syncOneClient(client);
         console.log(`[doSync] loja ${client.label} levou ${Date.now() - t0}ms`);
