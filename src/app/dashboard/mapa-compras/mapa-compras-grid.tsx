@@ -332,6 +332,7 @@ function SubBlocoClassificacao({
   tamanhoPorProduto,
   onSelect,
   produtoSelecionado,
+  abrirAutomaticamente,
 }: {
   tipo: TipoCompraProduto;
   label: string;
@@ -344,8 +345,13 @@ function SubBlocoClassificacao({
   tamanhoPorProduto: Map<string, TamanhoBreakdownRow[]>;
   onSelect?: (sel: { grupo: string; tipo: TipoCompraProduto; produto: ProdutoMatriz }) => void;
   produtoSelecionado?: string | null;
+  // Seleção em 1 clique (pedido do Rodrigo, 2026-12-10): quando o clique na linha do GRUPO já
+  // seleciona um produto representativo deste sub-bloco (ver GrupoBloco), ele nasce já aberto —
+  // sem isso o painel lateral mostraria o produto escolhido mas a lista continuaria fechada,
+  // obrigando um 2º clique manual só pra ver onde ele está.
+  abrirAutomaticamente?: boolean;
 }) {
-  const [aberto, setAberto] = useState(false);
+  const [aberto, setAberto] = useState(abrirAutomaticamente ?? false);
 
   return (
     <>
@@ -401,11 +407,28 @@ function GrupoBloco({
   const faltaTotal = grupo.totalMeses.reduce((s, m) => s + m.faltaComprar, 0);
   const totalProdutos = grupo.bestSeller.produtos.length + grupo.drop.produtos.length;
 
+  // Seleção em 1 clique (pedido do Rodrigo, 2026-12-10): antes, ver o detalhe de QUALQUER
+  // produto exigia 3 cliques (expandir grupo → expandir Best Seller/Drop → clicar produto) —
+  // ponto mais torto do redesign de 29/11 em relação à imagem de referência, que sugeria clique
+  // direto na linha do grupo. Agora o próprio clique no grupo já seleciona um produto
+  // representativo (o 1º Best Seller, senão o 1º Drop) pro painel lateral, e abre direto o
+  // sub-bloco em que ele está — só resta 1 clique a mais se o usuário quiser trocar de produto.
+  const tipoRepresentativo = grupo.bestSeller.produtos.length > 0 ? TipoCompraProduto.BEST_SELLER : TipoCompraProduto.DROP;
+  const produtoRepresentativo = grupo.bestSeller.produtos[0] ?? grupo.drop.produtos[0];
+
+  function handleHeaderClick() {
+    const abrindo = !aberto;
+    setAberto(abrindo);
+    if (abrindo && onSelect && produtoRepresentativo) {
+      onSelect({ grupo: grupo.grupo, tipo: tipoRepresentativo, produto: produtoRepresentativo });
+    }
+  }
+
   return (
     <>
       <tr className="border-t-2 border-[var(--border)]">
         <td className="sticky left-0 z-10 bg-[var(--surface-1)] px-3 py-2" colSpan={1}>
-          <button type="button" onClick={() => setAberto((v) => !v)} className="flex items-center gap-1.5 text-left text-sm font-semibold text-[var(--text-primary)]">
+          <button type="button" onClick={handleHeaderClick} className="flex items-center gap-1.5 text-left text-sm font-semibold text-[var(--text-primary)]">
             <span className="inline-block w-3 text-[var(--text-muted)] transition-transform" style={{ transform: aberto ? "rotate(90deg)" : "rotate(0deg)" }}>
               ▸
             </span>
@@ -454,6 +477,7 @@ function GrupoBloco({
             tamanhoPorProduto={tamanhoPorProduto}
             onSelect={onSelect}
             produtoSelecionado={produtoSelecionado}
+            abrirAutomaticamente={!!onSelect && tipoRepresentativo === TipoCompraProduto.BEST_SELLER}
           />
           <SubBlocoClassificacao
             tipo={TipoCompraProduto.DROP}
@@ -467,6 +491,7 @@ function GrupoBloco({
             tamanhoPorProduto={tamanhoPorProduto}
             onSelect={onSelect}
             produtoSelecionado={produtoSelecionado}
+            abrirAutomaticamente={!!onSelect && tipoRepresentativo === TipoCompraProduto.DROP}
           />
         </>
       )}
