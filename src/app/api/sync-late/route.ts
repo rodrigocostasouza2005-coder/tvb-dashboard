@@ -6,7 +6,9 @@ import { syncMetaAdsEGa4 } from "@/lib/sync-marketing";
 // Chamado pelo Vercel Cron às 18h30 (horário de Brasília) — 3º horário de segurança. Silenciosa
 // (não manda "✅ atualizado" no bot, igual sync-midnight/sync-noon) — pedido do Rodrigo em
 // 2026-10-06. Erro continua avisando normalmente.
-export const maxDuration = 300;
+// Subido pra 800s (2026-12-09, upgrade pro plano Pro): cd-atacado sozinho não terminava dentro
+// de 300s nem sem concorrência — teto real do plano Hobby. 800s é o máximo do plano Pro.
+export const maxDuration = 800;
 
 const SYNC_OPTIONS = { silent: true };
 

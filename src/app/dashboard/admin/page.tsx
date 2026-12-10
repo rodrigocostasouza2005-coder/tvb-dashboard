@@ -17,7 +17,10 @@ import { ImportarMetaDiariaBfButton } from "./importar-meta-diaria-bf-button";
 
 // A sincronização manual (ForceSyncButton) chama runSync() direto, que pode levar minutos
 // (estoque de 4 lojas + faturas) — sem isso a Server Action tomaria timeout no plano padrão.
-export const maxDuration = 300;
+// Subido pra 800s (2026-12-09, upgrade pro plano Pro da Vercel): cd-atacado sozinho (~3x maior
+// que uma loja física) não terminava dentro de 300s mesmo isolado, sem nenhuma concorrência —
+// teto real do plano Hobby, não bug de código. 800s é o máximo do plano Pro.
+export const maxDuration = 800;
 
 const ROLES = ["ADMIN", "GESTAO", "VENDEDOR"] as const;
 

@@ -12,6 +12,11 @@ import { PhoneModeProvider, PhoneModeToggle } from "./phone-mode";
 import { SyncStatusIndicator } from "./sync-status-indicator";
 import { BlackFridayBanner } from "./black-friday-banner";
 
+// 2026-12-09, upgrade pro plano Pro: mesmo motivo do maxDuration em sync-status/route.ts — o
+// self-heal disparado via after() aqui também precisa do orçamento maior (cd-atacado sozinho
+// não termina em 300s nem sem concorrência). 800s é o máximo do plano Pro.
+export const maxDuration = 800;
+
 export default async function DashboardLayout({ children }: { children: React.ReactNode }) {
   const user = await getSessionUser();
   if (!user) redirect("/login");

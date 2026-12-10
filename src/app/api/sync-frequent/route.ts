@@ -13,7 +13,9 @@ import { runSync } from "@/lib/sync-runner";
 // Segredo PRÓPRIO (EXTERNAL_SYNC_SECRET), não o CRON_SECRET — esse último está marcado
 // "Sensitive" na Vercel (nem o Rodrigo consegue ver o valor de novo pra colar no cron-job.org),
 // então essa rota usa uma credencial nova e separada, pensada pra ficar num serviço de terceiro.
-export const maxDuration = 300;
+// Subido pra 800s (2026-12-09, upgrade pro plano Pro): cd-atacado sozinho não terminava dentro
+// de 300s nem sem concorrência — teto real do plano Hobby. 800s é o máximo do plano Pro.
+export const maxDuration = 800;
 
 const SYNC_OPTIONS = { silent: true, retryBudgetMs: 60_000 };
 

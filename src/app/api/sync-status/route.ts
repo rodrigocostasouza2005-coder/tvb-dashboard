@@ -27,6 +27,13 @@ import { scheduleCatchupSyncIfStale } from "@/lib/self-heal-sync";
 // stale ao mesmo tempo disputam o mesmo lock, só a 1ª executa de verdade, as outras voltam
 // {skipped: true} na hora (ver Ponto B em sync-runner.test.ts). Não roda a cada request: só
 // quando a última sync SUCCESS está mais velha que STALE_HOURS (self-heal-sync.ts).
+//
+// maxDuration explícito (2026-12-09, upgrade pro plano Pro): sem isso, o self-heal disparado
+// via after() ficava limitado ao default implícito da função (observado em produção batendo
+// exatamente em 300s) — cd-atacado sozinho não termina dentro disso nem sem concorrência. 800s
+// é o máximo do plano Pro.
+export const maxDuration = 800;
+
 export async function GET() {
   const user = await getSessionUser();
   if (!user) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
