@@ -1,34 +1,71 @@
 "use client";
 
-import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from "recharts";
+import { PieChart, Pie, Cell, Tooltip, ResponsiveContainer } from "recharts";
 
-type Linha = { tamanho: string; bestSellerPct: number; naoBestSellerPct: number };
+type Resumo = { totalBs: number; totalNaoBs: number };
 
-// Best Seller x Não Best Seller (seção 5.4 do briefing) — 2 curvas de % de participação por
-// tamanho, pra mostrar que a curva de demanda não precisa ser igual entre os 2 tipos de produto.
-export function BestSellerChart({ linhas }: { linhas: Linha[] }) {
-  if (linhas.length === 0) return <p className="text-xs text-[var(--text-muted)]">Sem dado suficiente para este recorte.</p>;
+const COR_BS = "var(--status-good)";
+const COR_NAO_BS = "var(--text-secondary)";
 
-  const data = linhas.map((l) => ({
-    tamanho: l.tamanho,
-    "Best Seller": Math.round(l.bestSellerPct * 1000) / 10,
-    "Não Best Seller": Math.round(l.naoBestSellerPct * 1000) / 10,
-  }));
+// Best Seller x Não Best Seller (seção 5.4 do briefing) — donut de participação na venda líquida
+// do recorte (pedido do Rodrigo, 2026-12-10: imagem de referência do redesign original mostrava
+// donut, não linha por tamanho — a comparação por tamanho já fica coberta por "Distribuição da
+// Grade"/"Detalhamento por Tamanho" ao lado, então virou dado morto quando só exibido aqui).
+export function BestSellerChart({ resumo }: { resumo: Resumo }) {
+  const total = resumo.totalBs + resumo.totalNaoBs;
+  if (total === 0) return <p className="text-xs text-[var(--text-muted)]">Sem dado suficiente para este recorte.</p>;
+
+  const pctBs = Math.round((resumo.totalBs / total) * 1000) / 10;
+  const pctNaoBs = Math.round((resumo.totalNaoBs / total) * 1000) / 10;
+  const data = [
+    { nome: "Best Seller", valor: resumo.totalBs, pct: pctBs, cor: COR_BS },
+    { nome: "Não Best Seller", valor: resumo.totalNaoBs, pct: pctNaoBs, cor: COR_NAO_BS },
+  ];
 
   return (
-    <ResponsiveContainer width="100%" height={260}>
-      <LineChart data={data} margin={{ top: 8, right: 8, left: 0, bottom: 4 }}>
-        <CartesianGrid strokeDasharray="3 3" stroke="var(--gridline)" vertical={false} />
-        <XAxis dataKey="tamanho" tick={{ fill: "var(--text-muted)", fontSize: 11 }} axisLine={false} tickLine={false} />
-        <YAxis tick={{ fill: "var(--text-muted)", fontSize: 11 }} axisLine={false} tickLine={false} width={40} tickFormatter={(v) => `${v}%`} />
-        <Tooltip
-          contentStyle={{ background: "var(--surface-1)", border: "1px solid var(--border)", borderRadius: 8, fontSize: 12 }}
-          formatter={(value) => [`${value ?? 0}%`, undefined]}
-        />
-        <Legend wrapperStyle={{ fontSize: 11, color: "var(--text-secondary)" }} />
-        <Line type="monotone" dataKey="Best Seller" stroke="var(--status-good)" strokeWidth={2} dot={{ r: 3 }} />
-        <Line type="monotone" dataKey="Não Best Seller" stroke="var(--text-secondary)" strokeWidth={2} dot={{ r: 3 }} />
-      </LineChart>
-    </ResponsiveContainer>
+    <div className="flex items-center gap-4">
+      <div className="relative h-[180px] w-[180px] shrink-0">
+        <ResponsiveContainer width="100%" height="100%">
+          <PieChart>
+            <Pie
+              data={data}
+              dataKey="valor"
+              nameKey="nome"
+              cx="50%"
+              cy="50%"
+              startAngle={90}
+              endAngle={-270}
+              innerRadius={55}
+              outerRadius={80}
+              paddingAngle={2}
+              strokeWidth={0}
+            >
+              {data.map((d) => (
+                <Cell key={d.nome} fill={d.cor} />
+              ))}
+            </Pie>
+            <Tooltip
+              contentStyle={{ background: "var(--surface-1)", border: "1px solid var(--border)", borderRadius: 8, fontSize: 12 }}
+              formatter={(value, nome) => [`${Number(value ?? 0).toLocaleString("pt-BR")} un.`, nome]}
+            />
+          </PieChart>
+        </ResponsiveContainer>
+        <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
+          <span className="text-xl font-semibold tabular-nums text-[var(--text-primary)]">{pctBs.toLocaleString("pt-BR", { maximumFractionDigits: 1 })}%</span>
+          <span className="text-[10px] text-[var(--text-muted)]">Best Seller</span>
+        </div>
+      </div>
+      <div className="flex flex-col gap-2 text-xs">
+        {data.map((d) => (
+          <div key={d.nome} className="flex items-center gap-1.5">
+            <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: d.cor }} />
+            <span className="text-[var(--text-secondary)]">{d.nome}</span>
+            <span className="font-semibold tabular-nums text-[var(--text-primary)]">
+              {d.pct.toLocaleString("pt-BR", { maximumFractionDigits: 1 })}% ({d.valor.toLocaleString("pt-BR")} un.)
+            </span>
+          </div>
+        ))}
+      </div>
+    </div>
   );
 }

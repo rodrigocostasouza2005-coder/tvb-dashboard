@@ -62,7 +62,11 @@ export type VisaoAnaliticaKpis = {
 export type VisaoAnaliticaResultado = {
   kpis: VisaoAnaliticaKpis;
   porTamanho: LinhaGradeTamanho[];
-  bestSellerVsNao: { tamanho: string; bestSellerPct: number; naoBestSellerPct: number }[];
+  // Totais de vendas líquidas (unidades, mesma janela/período do resto da tela) por classificação
+  // — vira o donut "Best Seller x Não Best Seller" (pedido do Rodrigo, imagem de referência do
+  // redesign original). Sempre as 2 classificações inteiras, independente do filtro de
+  // Classificação selecionado (mesmo motivo de antes: senão sumiria um dos 2 lados do gráfico).
+  bestSellerVsNaoResumo: { totalBs: number; totalNaoBs: number };
   insights: string[];
 };
 
@@ -91,7 +95,7 @@ export async function getVisaoAnaliticaMapaCompras(filtro: VisaoAnaliticaFiltro 
     return {
       kpis: { compraSugeridaTotal: 0, estoqueDisponivel: 0, estoqueIdeal: 0, coberturaMediaDias: null, produtosEmRupturaCount: 0 },
       porTamanho: [],
-      bestSellerVsNao: [],
+      bestSellerVsNaoResumo: { totalBs: 0, totalNaoBs: 0 },
       insights: ["Nenhum produto encontrado para este recorte de filtros."],
     };
   }
@@ -195,10 +199,15 @@ export async function getVisaoAnaliticaMapaCompras(filtro: VisaoAnaliticaFiltro 
     })
     .sort((a, b) => sortTamanhoChave(a.tamanho) - sortTamanhoChave(b.tamanho));
 
-  // Best Seller vs Não — mesma grade de tamanho, mas sempre as 2 curvas lado a lado,
-  // independente do filtro de Classificação selecionado (senão sumiria uma das 2 linhas do
-  // gráfico quando o usuário filtra só por "Best Seller", por exemplo).
+  // Best Seller vs Não (donut) — venda líquida total de cada classificação, sempre as 2 inteiras,
+  // independente do filtro de Classificação selecionado (senão sumiria um dos 2 lados do
+  // gráfico quando o usuário filtra só por "Best Seller", por exemplo). Era um gráfico de linha
+  // por tamanho até 2026-12-10 (bestSellerVsNao); virou donut (pedido do Rodrigo, igual à imagem
+  // de referência do redesign original) — só os totais importam agora, não mais o detalhe por
+  // tamanho (que já está coberto por "Distribuição da Grade"/"Detalhamento por Tamanho" ao lado).
   const codsBs = new Set(cods.filter((c) => tipoCompraEfetivoDoCod(c) === TipoCompraProduto.BEST_SELLER));
+  // Líquido clampado POR TAMANHO antes de somar (mesmo padrão de vendaLiquidaPorTamanho acima) —
+  // nunca globalmente, pra não deixar uma devolução de um tamanho "compensar" venda de outro.
   function somarPorGrupoBs(rows: { cod: string; tamanho: string | null; _sum: { quantidade: number | null } }[], noGrupo: (cod: string) => boolean) {
     const m = new Map<string, number>();
     for (const r of rows) {
@@ -214,15 +223,10 @@ export async function getVisaoAnaliticaMapaCompras(filtro: VisaoAnaliticaFiltro 
   const devolucaoNaoBs = somarPorGrupoBs(devolucaoRows, (c) => !codsBs.has(c));
   const liquido = (bruta: Map<string, number>, dev: Map<string, number>, tamanho: string) =>
     Math.max(0, (bruta.get(tamanho) ?? 0) - (dev.get(tamanho) ?? 0));
-  const totalBs = [...new Set(vendasRows.map((r) => r.tamanho ?? "—"))].reduce((s, t) => s + liquido(vendaBsBruta, devolucaoBs, t), 0);
-  const totalNaoBs = [...new Set(vendasRows.map((r) => r.tamanho ?? "—"))].reduce((s, t) => s + liquido(vendaNaoBsBruta, devolucaoNaoBs, t), 0);
-  const bestSellerVsNao = [...todosTamanhos]
-    .map((tamanho) => ({
-      tamanho,
-      bestSellerPct: totalBs > 0 ? liquido(vendaBsBruta, devolucaoBs, tamanho) / totalBs : 0,
-      naoBestSellerPct: totalNaoBs > 0 ? liquido(vendaNaoBsBruta, devolucaoNaoBs, tamanho) / totalNaoBs : 0,
-    }))
-    .sort((a, b) => sortTamanhoChave(a.tamanho) - sortTamanhoChave(b.tamanho));
+  const tamanhosVendaBs = new Set([...vendaBsBruta.keys(), ...devolucaoBs.keys()]);
+  const tamanhosVendaNaoBs = new Set([...vendaNaoBsBruta.keys(), ...devolucaoNaoBs.keys()]);
+  const totalBs = [...tamanhosVendaBs].reduce((s, t) => s + liquido(vendaBsBruta, devolucaoBs, t), 0);
+  const totalNaoBs = [...tamanhosVendaNaoBs].reduce((s, t) => s + liquido(vendaNaoBsBruta, devolucaoNaoBs, t), 0);
 
   // KPIs
   const compraSugeridaTotal = porTamanho.reduce((s, l) => s + l.compraSugerida, 0);
@@ -253,7 +257,7 @@ export async function getVisaoAnaliticaMapaCompras(filtro: VisaoAnaliticaFiltro 
   return {
     kpis: { compraSugeridaTotal, estoqueDisponivel, estoqueIdeal: estoqueIdealTotal, coberturaMediaDias, produtosEmRupturaCount },
     porTamanho,
-    bestSellerVsNao,
+    bestSellerVsNaoResumo: { totalBs, totalNaoBs },
     insights,
   };
 }

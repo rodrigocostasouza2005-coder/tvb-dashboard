@@ -13,6 +13,33 @@ function formatMes(mes: string) {
   return `${MES_NOMES[parseInt(m) - 1]}/${y.slice(2)}`;
 }
 
+// Compra sugerida POR TAMANHO (pedido do Rodrigo, 2026-12-10, imagem de referência do redesign
+// original) — o sistema só calcula uma quantidade sugerida AGREGADA por produto (getRecomendacoes
+// Best Seller/Drop em compras-inteligencia.ts), nunca desagregada por tamanho. Em vez de inventar
+// um cálculo novo de recomendação por tamanho (mudaria a lógica de negócio da Inteligência de
+// Compras), isso aqui é só uma DISTRIBUIÇÃO do número real já calculado, proporcional à
+// participação real de cada tamanho na venda do período (método do maior resto — garante que a
+// soma bate exatamente com a quantidade sugerida real, nunca "perde" ou "inventa" unidade).
+// Deliberadamente devolve null quando não há venda real no período pra pesar a distribuição —
+// melhor não mostrar nada a chutar uma divisão igual sem nenhum sinal de demanda por trás.
+function alocarCompraSugeridaPorTamanho(tamanhos: TamanhoBreakdownRow[], quantidadeSugeridaTotal: number): Map<string, number> | null {
+  const totalVendido = tamanhos.reduce((s, t) => s + t.vendido, 0);
+  if (totalVendido <= 0 || quantidadeSugeridaTotal <= 0) return null;
+  const base = tamanhos.map((t) => {
+    const bruto = (t.vendido / totalVendido) * quantidadeSugeridaTotal;
+    return { tamanho: t.tamanho, piso: Math.floor(bruto), resto: bruto - Math.floor(bruto) };
+  });
+  const somaPiso = base.reduce((s, b) => s + b.piso, 0);
+  const falta = quantidadeSugeridaTotal - somaPiso;
+  const porMaiorResto = [...base].sort((a, b) => b.resto - a.resto);
+  const resultado = new Map(base.map((b) => [b.tamanho, b.piso]));
+  for (let i = 0; i < falta && i < porMaiorResto.length; i++) {
+    const t = porMaiorResto[i].tamanho;
+    resultado.set(t, (resultado.get(t) ?? 0) + 1);
+  }
+  return resultado;
+}
+
 export type ProdutoSelecionado = {
   grupo: string;
   tipo: TipoCompraProduto;
@@ -60,7 +87,13 @@ export function ProdutoDetalhePanel({
     return `${basePath}?${params.toString()}`;
   })();
 
-  const dadoGrade = tamanhos.map((t) => ({ tamanho: t.tamanho, "Estoque atual": t.estoque, "Vendido no período": t.vendido }));
+  const compraSugeridaPorTamanho = r ? alocarCompraSugeridaPorTamanho(tamanhos, r.quantidadeSugerida) : null;
+  const dadoGrade = tamanhos.map((t) => ({
+    tamanho: t.tamanho,
+    "Estoque atual": t.estoque,
+    "Vendido no período": t.vendido,
+    ...(compraSugeridaPorTamanho ? { "Compra sugerida (estimada)": compraSugeridaPorTamanho.get(t.tamanho) ?? 0 } : {}),
+  }));
   const dadoDemanda = produto.meses.map((m) => ({
     mes: formatMes(m.mes),
     "Vendas (líquido)": m.tipo === "realizado" ? m.vendas : null,
@@ -119,12 +152,22 @@ export function ProdutoDetalhePanel({
               <Tooltip contentStyle={{ background: "var(--surface-1)", border: "1px solid var(--border)", borderRadius: 8, fontSize: 12 }} />
               <Bar dataKey="Estoque atual" fill="var(--series-1)" radius={[0, 2, 2, 0]} maxBarSize={14} />
               <Bar dataKey="Vendido no período" fill="var(--text-muted)" radius={[0, 2, 2, 0]} maxBarSize={14} />
+              {compraSugeridaPorTamanho && (
+                <Bar dataKey="Compra sugerida (estimada)" fill="var(--status-warning)" radius={[0, 2, 2, 0]} maxBarSize={14} />
+              )}
             </BarChart>
           </ResponsiveContainer>
         )}
-        {/* Nota honesta: não existe "compra sugerida por tamanho" calculada pra 1 produto
-            específico (só agregada pro recorte inteiro, em getVisaoAnaliticaMapaCompras) — por
-            isso não aparece aqui, pra não inventar um número que o sistema não calcula. */}
+        {r && r.quantidadeSugerida > 0 && !compraSugeridaPorTamanho && (
+          <p className="mt-1 text-[10px] text-[var(--text-muted)]">
+            Sem venda no período pra estimar a distribuição da compra sugerida por tamanho.
+          </p>
+        )}
+        {compraSugeridaPorTamanho && (
+          <p className="mt-1 text-[10px] text-[var(--text-muted)]">
+            "Compra sugerida (estimada)" distribui a quantidade sugerida do produto (agregada) proporcionalmente à venda real de cada tamanho no período — não é um cálculo de recomendação independente por tamanho.
+          </p>
+        )}
       </div>
 
       <div>

@@ -4,12 +4,33 @@ const STATUS_COLOR: Record<string, string> = {
   critical: "var(--status-critical)",
 };
 
+// Sparkline inline (SVG puro) pro StatTile — mesma técnica já usada no Mapa de Compras
+// (mapa-compras-grid.tsx), reimplementada aqui pequena de propósito: StatTile é componente
+// compartilhado entre várias telas, não deveria importar algo específico de uma tela só.
+function TileSparkline({ valores }: { valores: number[] }) {
+  if (valores.length < 2) return null;
+  const max = Math.max(...valores);
+  const min = Math.min(...valores);
+  const range = max - min || 1;
+  const w = 56;
+  const h = 20;
+  const pad = 1;
+  const step = (w - pad * 2) / (valores.length - 1);
+  const pontos = valores.map((v, i): [number, number] => [pad + i * step, h - pad - ((v - min) / range) * (h - pad * 2)]);
+  return (
+    <svg width={w} height={h} className="ml-auto inline-block shrink-0 align-middle" aria-hidden>
+      <polyline points={pontos.map(([x, y]) => `${x},${y}`).join(" ")} fill="none" stroke="var(--series-1)" strokeWidth={1.5} />
+    </svg>
+  );
+}
+
 export function StatTile({
   label,
   value,
   subValue,
   status,
   trend,
+  sparkline,
 }: {
   label: string;
   value: string;
@@ -17,6 +38,9 @@ export function StatTile({
   status?: "good" | "warning" | "critical";
   // Seta indicando direção — hoje só "up" (verde) é usado (ex: clientes novos > 0).
   trend?: "up" | "down";
+  // Série histórica REAL (não extrapolada) pra desenhar um sparkline — opcional, omitir quando
+  // não existir dado histórico genuíno pra esse KPI (nunca fabricar uma série só pra preencher).
+  sparkline?: number[];
 }) {
   return (
     // min-w-0 é o que importa aqui: sem isso, um grid item (grid-cols-2 no celular) não
@@ -24,7 +48,10 @@ export function StatTile({
     // empurrava o card pra fora da coluna e vazava da tela (achado pelo Rodrigo em 2026-09-18,
     // em várias abas ao mesmo tempo, não só uma).
     <div className="min-w-0 rounded-lg border border-[var(--border)] bg-[var(--surface-1)] shadow-[0_1px_2px_rgba(0,0,0,0.04)] p-4">
-      <div className="text-xs font-medium text-[var(--text-muted)]">{label}</div>
+      <div className="flex items-center gap-2">
+        <div className="text-xs font-medium text-[var(--text-muted)]">{label}</div>
+        {sparkline && <TileSparkline valores={sparkline} />}
+      </div>
       <div className="mt-1 flex min-w-0 flex-wrap items-center gap-2">
         <span className="min-w-0 break-words text-xl font-semibold tabular-nums text-[var(--text-primary)] sm:text-2xl">
           {value}

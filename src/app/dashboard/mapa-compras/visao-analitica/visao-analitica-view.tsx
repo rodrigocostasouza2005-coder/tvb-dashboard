@@ -48,7 +48,18 @@ export function VisaoAnaliticaView({
   nomeEscopo: string;
   historicoEstoque: HistoricoEstoqueResultado;
 }) {
-  const { kpis, porTamanho, bestSellerVsNao, insights } = resultado;
+  const { kpis, porTamanho, bestSellerVsNaoResumo, insights } = resultado;
+
+  // Sparkline do "Estoque Disponível" (pedido do Rodrigo, 2026-12-10: imagem de referência do
+  // redesign original mostrava sparkline em todos os 6 stat tiles do topo). Só este tile tem dado
+  // histórico REAL disponível pra isso: historicoEstoque vem de StockSnapshotDiario (sem backfill,
+  // existe desde 2026-11-23 — ver historico-estoque.ts), já é a MESMA fonte/escopo usada no
+  // gráfico "Histórico de Estoque por Canal" logo abaixo. Os outros 5 KPIs (Compra Sugerida,
+  // Estoque Ideal, Cobertura, Rupturas, Excesso) são recalculados ao vivo a partir da classificação
+  // e das premissas atuais — não existe (ainda) uma tabela de snapshot diário desses agregados, e
+  // reconstruir isso retroativamente a partir do dado de hoje seria inventar uma série que nunca
+  // foi observada de verdade. Preferível não ter sparkline nesses 5 a fingir uma tendência.
+  const sparklineEstoque = historicoEstoque.pontos.map((p) => p.total);
 
   // Resumo da compra (seção 5.7) reaproveita as MESMAS recomendações já calculadas pela
   // Inteligência de Compras (bsRows/dropRows) — nunca um 2º cálculo divergente. Filtrado só por
@@ -70,7 +81,7 @@ export function VisaoAnaliticaView({
           nunca aqui no topo. */}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
         <StatTile label="COMPRA SUGERIDA" value={`${formatNumero(kpis.compraSugeridaTotal)} un.`} />
-        <StatTile label="ESTOQUE DISPONÍVEL" value={`${formatNumero(kpis.estoqueDisponivel)} un.`} />
+        <StatTile label="ESTOQUE DISPONÍVEL" value={`${formatNumero(kpis.estoqueDisponivel)} un.`} sparkline={sparklineEstoque} />
         <StatTile label="ESTOQUE IDEAL" value={`${formatNumero(kpis.estoqueIdeal)} un.`} />
         <StatTile
           label="COBERTURA ATUAL"
@@ -109,9 +120,9 @@ export function VisaoAnaliticaView({
         </div>
         <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-1)] p-4">
           <h2 className="mb-2 text-sm font-medium text-[var(--text-secondary)]">Best Seller x Não Best Seller</h2>
-          <BestSellerChart linhas={bestSellerVsNao} />
+          <BestSellerChart resumo={bestSellerVsNaoResumo} />
           <p className="mt-2 text-[11px] text-[var(--text-muted)]">
-            Best Seller prioriza reposição contínua e prevenção de ruptura; Não Best Seller prioriza giro e compra conservadora.
+            Participação na venda líquida do recorte (período filtrado) · Best Seller prioriza reposição contínua e prevenção de ruptura; Não Best Seller prioriza giro e compra conservadora.
           </p>
         </div>
       </div>
