@@ -1474,7 +1474,19 @@ async function doSync() {
   // ganha prioridade na próxima, em vez de nunca rodar. Hoisted pra FORA do Promise.all (await
   // direto, não dentro da IIFE das lojas) porque syncClientes/syncParcelas (abaixo) precisam
   // saber se cd-atacado foi escolhido pra rodar ANTES de decidirem se disparam.
-  const MAX_POSICOES_POR_TENTATIVA = 2;
+  // Assimétrico (2026-12-10, depois do upgrade de maxDuration 300s->800s pro plano Pro):
+  // aumentar o cap flat de 2 pra um número maior seria arriscado demais pro caso cd-atacado — foi
+  // medido NESTE MESMO DIA, já sob o orçamento novo de 800s, que cd-atacado sozinho levou 723s
+  // (~90% do orçamento, bem pior que os ~400-450s que a estimativa de "~3x uma loja pequena"
+  // sugeria — a contenção de 429 do DAPIC piorou desde a calibração de 2026-12-09, Retry-After
+  // chegando a 54-55s). Não sobra margem segura pra somar mais nada depois dele. Já lojas
+  // pequenas continuam na mesma faixa histórica (~130-150s cada, medido 2026-12-09) — pra essas,
+  // 3 posições (~450s) cabe com folga generosa (~350s) dentro do novo orçamento. Ver loop abaixo:
+  // cd-atacado só é incluído quando é a 1ª posição avaliada (mais desatualizada) e, quando entra,
+  // roda sozinho (mesmo comportamento de antes) — o cap maior vale só pra tentativas 100% de
+  // lojas pequenas.
+  const MAX_POSICOES_SEM_CD_ATACADO = 3;
+  const MAX_POSICOES_COM_CD_ATACADO = 2;
   const prioridadeOutrasLojas = await Promise.all(
     outrasLojas.map(async (client) => {
       const armazens = await prisma.armazemConhecido.findMany({
@@ -1506,10 +1518,12 @@ async function doSync() {
   // (que só é gravado DEPOIS de todas as posições tentadas) NUNCA era alcançado — mesmo com
   // dado real fresco gravado por baixo (upsert direto em syncEstoque/syncVendas/syncFaturas), o
   // status "Último sync" do painel ficava preso pra sempre, porque o código que grava SyncLog
-  // nunca rodava antes do timeout matar a function. Limitado a MAX_POSICOES_POR_TENTATIVA=2 —
-  // cabe com folga e garante que o SyncLog seja gravado em TODA tentativa, mesmo que só cubra
-  // parte das 4 posições. As que sobrarem ganham prioridade máxima na próxima tentativa; os 5
-  // crons diários (não gated por staleness) mais o self-heal cobrem todas em rotação.
+  // nunca rodava antes do timeout matar a function. Limitado (hoje MAX_POSICOES_SEM_CD_ATACADO/
+  // MAX_POSICOES_COM_CD_ATACADO, ver abaixo — era um único MAX_POSICOES_POR_TENTATIVA=2 até
+  // 2026-12-10) — cabe com folga e garante que o SyncLog seja gravado em TODA tentativa, mesmo
+  // que só cubra parte das posições. As que sobrarem ganham prioridade máxima na próxima
+  // tentativa; os 5 crons diários (não gated por staleness) mais o self-heal cobrem todas em
+  // rotação.
   //
   // Achado real seguinte: cd-atacado não é intercambiável com uma loja pequena pro cap acima —
   // é ~3x maior (~14k linhas de estoque vs ~2-3k, medido desde 2026-08-12) e sozinho não
@@ -1522,11 +1536,17 @@ async function doSync() {
     .map((p) => p.client);
   const outrasLojasOrdenadas: DapicClient[] = [];
   let pesoAcumulado = 0;
+  let cdAtacadoIncluido = false;
   for (const client of ordenadasPorPrioridade) {
     const peso = PESO_POSICAO(client);
-    if (pesoAcumulado + peso > MAX_POSICOES_POR_TENTATIVA) break;
+    const ehCdAtacado = client.label === "cd-atacado";
+    // cd-atacado já na lista OU é a posição avaliada agora: usa o cap conservador (ele nunca
+    // soma com mais nada). Só lojas pequenas entre si usam o cap maior.
+    const maxEfetivo = cdAtacadoIncluido || ehCdAtacado ? MAX_POSICOES_COM_CD_ATACADO : MAX_POSICOES_SEM_CD_ATACADO;
+    if (pesoAcumulado + peso > maxEfetivo) break;
     outrasLojasOrdenadas.push(client);
     pesoAcumulado += peso;
+    if (ehCdAtacado) cdAtacadoIncluido = true;
   }
   // cd-atacado sozinho já não termina dentro do orçamento (achado acima) — syncClientes e
   // syncParcelas usam o MESMO token (cliente/inadimplência do site+atacado) e rodavam em
