@@ -592,10 +592,14 @@ export async function getFollowUpPosCompra(filters: DashboardFilters, vendedor?:
   const hoje = new Date();
   const inicio = new Date(hoje.getTime() - FOLLOWUP_DIAS_MAX * 86400000);
   const fim = new Date(hoje.getTime() - FOLLOWUP_DIAS_MIN * 86400000);
+  // Fix 2026-12-08: `AND: [await canalWhere("b2c")]` literal abaixo sobrescrevia (não fundia) o
+  // AND de marca/tabela que vem do spread de saleWhere() — mesma chave "AND" escrita 2x no mesmo
+  // objeto, a última vence (regra do JS). Captura sw.AND antes e funde os dois arrays.
+  const sw = saleWhere({ ...filters, from: inicio, to: fim });
   const where: Prisma.SaleWhereInput = {
-    ...saleWhere({ ...filters, from: inicio, to: fim }),
+    ...sw,
     clienteNome: { not: null },
-    AND: [await canalWhere("b2c")],
+    AND: [...((sw.AND as Prisma.SaleWhereInput[]) ?? []), await canalWhere("b2c")],
   };
   const rows = await prisma.sale.findMany({
     where,

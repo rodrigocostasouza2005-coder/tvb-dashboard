@@ -141,10 +141,13 @@ export async function getCmvPorCliente(filters: DashboardFilters): Promise<CmvPo
   if (storeIds.length === 0) return [];
 
   const b2bWhere = await canalWhere("b2b");
+  // Fix 2026-12-08: `AND: [b2bWhere]` literal sobrescrevia o AND de marca/tabela do spread de
+  // saleWhere() — mesma chave "AND" 2x no objeto, a última vence. Funde os dois arrays.
+  const sw = saleWhere(filters);
   const where: Prisma.SaleWhereInput = {
-    ...saleWhere(filters),
+    ...sw,
     storeId: { in: storeIds },
-    AND: [b2bWhere],
+    AND: [...((sw.AND as Prisma.SaleWhereInput[]) ?? []), b2bWhere],
     clienteNome: { not: null },
   };
 
