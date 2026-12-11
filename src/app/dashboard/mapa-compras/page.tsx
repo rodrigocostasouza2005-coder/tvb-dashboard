@@ -15,7 +15,7 @@ import {
   getVisaoAnaliticaMapaCompras,
   getHistoricoEstoquePorCanal,
 } from "@/lib/metrics";
-import { StatusComercialProduto } from "@prisma/client";
+import { StatusComercialProduto, TipoCompraProduto } from "@prisma/client";
 import { getGrupoRestriction } from "@/lib/permissions";
 import { requireTabAccess } from "@/lib/tabs";
 import { toArray, type RawSearchParams } from "@/lib/filters";
@@ -59,6 +59,11 @@ export default async function MapaComprasPage({ searchParams }: { searchParams: 
   const premissasAbertas = rawParams.premissas === "1";
   const detalheGrupo = typeof rawParams.detalheGrupo === "string" ? rawParams.detalheGrupo : null;
   const detalheMes = typeof rawParams.detalheMes === "string" ? rawParams.detalheMes : null;
+  // Produto selecionado no "Mapa de Estoque e Demanda" (pedido do Rodrigo, 2026-12-11): antes só
+  // existia como state local do React — perdia a seleção ao recarregar e não dava pra compartilhar
+  // link. Chave composta "grupo::produto" (mesma usada internamente em mapa-compras-grid.tsx para
+  // produtoSelecionado), resolvida contra gruposMatriz logo abaixo.
+  const produtoParam = typeof rawParams.produto === "string" ? rawParams.produto : null;
 
   const grupoRestricaoPermissao = await getGrupoRestriction(user.role);
   const grupoIn =
@@ -108,6 +113,22 @@ export default async function MapaComprasPage({ searchParams }: { searchParams: 
   const dropPorCod = new Map(dropRows.map((r) => [r.cod, r]));
   const todosMeses = grupos[0]?.meses.map((m) => m.mes) ?? [];
   const gruposMatriz = particionarMatrizCompras(grupos, classificacaoPorProduto, bsPorCod, dropPorCod, todosMeses);
+
+  // Resolve produtoParam ("grupo::produto") contra gruposMatriz — mesma fonte já calculada,
+  // nenhuma query nova. Null quando o param não bate com nada (produto saiu do filtro atual,
+  // link antigo, etc) — MapaEstoqueEDemanda trata like "nenhum selecionado", nunca lança erro.
+  const produtoInicial = (() => {
+    if (!produtoParam) return null;
+    const [grupoNome, ...resto] = produtoParam.split("::");
+    const produtoNome = resto.join("::");
+    const grupo = gruposMatriz.find((g) => g.grupo === grupoNome);
+    if (!grupo) return null;
+    const bs = grupo.bestSeller.produtos.find((p) => p.produto === produtoNome);
+    if (bs) return { grupo: grupoNome, tipo: TipoCompraProduto.BEST_SELLER, produto: bs };
+    const drop = grupo.drop.produtos.find((p) => p.produto === produtoNome);
+    if (drop) return { grupo: grupoNome, tipo: TipoCompraProduto.DROP, produto: drop };
+    return null;
+  })();
 
   // Resumo da Compra da Visão Analítica reaproveita bsRows/dropRows filtrados pelo MESMO grupo
   // (ver visao-analitica-view.tsx) — nunca um 2º cálculo divergente.
@@ -246,7 +267,14 @@ export default async function MapaComprasPage({ searchParams }: { searchParams: 
           {/* Redesign 2026-11-29: a tabela mensal (antes só na aba Planejamento Mensal) agora
               também aparece aqui, com o painel de detalhe do produto selecionado ao lado — a
               Visão Analítica vira a tela unificada pedida pelo Rodrigo. */}
-          <MapaEstoqueEDemanda grupos={gruposMatriz} canEdit={canEdit} tamanhoPorProduto={tamanhoPorProduto} busca={busca} basePath={BASE_PATH} />
+          <MapaEstoqueEDemanda
+            grupos={gruposMatriz}
+            canEdit={canEdit}
+            tamanhoPorProduto={tamanhoPorProduto}
+            busca={busca}
+            basePath={BASE_PATH}
+            produtoInicial={produtoInicial}
+          />
         </>
       ) : (
         <>
