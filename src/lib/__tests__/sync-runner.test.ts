@@ -1764,6 +1764,209 @@ describe("syncFaturas — fecha a janela de fatura 'Aberta no dia, Fechada depoi
   });
 });
 
+// Fase 0 de instrumentação passiva (2026-12-11, pedido do Rodrigo) — grava o DataModificacao real
+// da fatura em Sale/Gift.dataModificacaoDapic, SEM pular nenhuma consulta, SEM cache, SEM mudar
+// nenhum comportamento de sync (ver comentário em parseDataModificacaoDapicSegura/schema.prisma).
+// Os 7 cenários abaixo são os pedidos explicitamente pelo Rodrigo antes de autorizar a Fase 1.
+describe("Fase 0 — instrumentação passiva de DataModificacao (Sale/Gift.dataModificacaoDapic)", () => {
+  function produtoFixture(idGradeProduto: number): import("@/lib/connectors/dapic").DapicFaturaProduto {
+    return {
+      IdProduto: idGradeProduto,
+      Grupo: "Camisetas",
+      Marca: null,
+      Colecao: null,
+      Id: idGradeProduto,
+      IdGradeProduto: idGradeProduto,
+      Produto: "REF123 - Ultra Light Treko",
+      Cor: "Preto",
+      Tamanho: "40",
+      Tipo: "Venda",
+      Quantidade: 1,
+      Valores: { ValorUnitario: 269.1, ValorTotal: 269.1, ValorDesconto: 0, ValorAcrescimo: 0, ValorFrete: 0 },
+    };
+  }
+
+  function faturaFixture(id: number, dataModificacao: string | null): import("@/lib/connectors/dapic").DapicFatura {
+    return {
+      Status: "Fechado",
+      Id: id,
+      Codigo: `F${id}`,
+      CodigoExterno: null,
+      DataCadastro: "2026-11-10T10:00:00",
+      DataEmissao: "2026-11-10T10:00:00",
+      DataFechamento: "2026-11-14T10:00:00",
+      // Tipado como string obrigatório em DapicFatura, mas o teste 2 força null/vazio em
+      // runtime pra provar que o código se defende mesmo quando a API real não respeita o tipo.
+      DataModificacao: dataModificacao as unknown as string,
+      IdCliente: 999,
+      Cliente: "Felipe Haddad",
+      ClienteFantasia: null,
+      ValorLiquido: 269.1,
+      Cidade: null,
+      Estado: null,
+      Empresa: "Site",
+    };
+  }
+
+  // Cenário 1 — fatura com DataModificacao preenchida.
+  it("1. fatura com DataModificacao preenchida -> Sale.dataModificacaoDapic grava a data real recebida", async () => {
+    const client = {
+      label: "cd-atacado",
+      fetchFaturas: vi.fn().mockResolvedValue([faturaFixture(1, "2026-12-01T10:00:00")]),
+      fetchFaturasModificadas: vi.fn().mockResolvedValue([]),
+      fetchFaturaProdutos: vi.fn((id: number) => Promise.resolve([produtoFixture(id)])),
+      fetchFaturaDetalhe: vi.fn().mockResolvedValue(null),
+    } as unknown as DapicClient;
+
+    const { syncFaturas } = await import("../sync-runner");
+    await syncFaturas(client, "store-cd", null, 1, new Map());
+
+    expect(executeRaw).toHaveBeenCalledTimes(1);
+    const valores = executeRaw.mock.calls[0][1] as unknown as { values: unknown[] };
+    const dataGravada = valores.values[valores.values.length - 1] as Date;
+    expect(dataGravada).toBeInstanceOf(Date);
+    expect(dataGravada.toISOString().slice(0, 10)).toBe("2026-12-01");
+  });
+
+  // Cenário 2 — fatura sem DataModificacao (API não manda o campo, apesar do tipo dizer que é
+  // sempre string) -> grava null, nunca lança exceção, nunca inventa uma data.
+  it("2. fatura sem DataModificacao -> grava null (nunca lança, nunca inventa data)", async () => {
+    const client = {
+      label: "cd-atacado",
+      fetchFaturas: vi.fn().mockResolvedValue([faturaFixture(2, null)]),
+      fetchFaturasModificadas: vi.fn().mockResolvedValue([]),
+      fetchFaturaProdutos: vi.fn((id: number) => Promise.resolve([produtoFixture(id)])),
+      fetchFaturaDetalhe: vi.fn().mockResolvedValue(null),
+    } as unknown as DapicClient;
+
+    const { syncFaturas } = await import("../sync-runner");
+    const resultado = await syncFaturas(client, "store-cd", null, 1, new Map());
+
+    expect(resultado.vendas).toBe(1); // a venda em si é gravada normalmente, comportamento inalterado
+    const valores = executeRaw.mock.calls[0][1] as unknown as { values: unknown[] };
+    expect(valores.values[valores.values.length - 1]).toBeNull();
+  });
+
+  // Cenário 3 — fatura com DataModificacao diferente da vez anterior (mudou de verdade) -> o
+  // valor capturado reflete o novo dado, não o antigo (pré-condição pra qualquer decisão futura
+  // de "mudou -> não pode pular").
+  it("3. DataModificacao diferente entre 2 processamentos da mesma fatura -> captura o valor NOVO", async () => {
+    const { syncFaturas } = await import("../sync-runner");
+
+    const clientV1 = {
+      label: "cd-atacado",
+      fetchFaturas: vi.fn().mockResolvedValue([faturaFixture(3, "2026-12-01T10:00:00")]),
+      fetchFaturasModificadas: vi.fn().mockResolvedValue([]),
+      fetchFaturaProdutos: vi.fn((id: number) => Promise.resolve([produtoFixture(id)])),
+      fetchFaturaDetalhe: vi.fn().mockResolvedValue(null),
+    } as unknown as DapicClient;
+    await syncFaturas(clientV1, "store-cd", null, 1, new Map());
+    const valoresV1 = executeRaw.mock.calls[0][1] as unknown as { values: unknown[] };
+    const dataV1 = valoresV1.values[valoresV1.values.length - 1] as Date;
+
+    executeRaw.mockClear();
+
+    const clientV2 = {
+      label: "cd-atacado",
+      fetchFaturas: vi.fn().mockResolvedValue([faturaFixture(3, "2026-12-05T18:30:00")]),
+      fetchFaturasModificadas: vi.fn().mockResolvedValue([]),
+      fetchFaturaProdutos: vi.fn((id: number) => Promise.resolve([produtoFixture(id)])),
+      fetchFaturaDetalhe: vi.fn().mockResolvedValue(null),
+    } as unknown as DapicClient;
+    await syncFaturas(clientV2, "store-cd", null, 1, new Map());
+    const valoresV2 = executeRaw.mock.calls[0][1] as unknown as { values: unknown[] };
+    const dataV2 = valoresV2.values[valoresV2.values.length - 1] as Date;
+
+    expect(dataV1.getTime()).not.toBe(dataV2.getTime());
+    expect(dataV2.toISOString().slice(0, 10)).toBe("2026-12-05");
+  });
+
+  // Cenário 4 — campo NULL recebido DEPOIS de já ter um valor válido gravado -> o upsert usa
+  // COALESCE (nunca sobrescreve um dado bom com null). Testado no nível SQL (estrutura da
+  // instrução), já que o mock de $executeRaw não simula o estado real do Postgres — o COALESCE em
+  // si é semântica padrão e bem estabelecida do Postgres, não lógica custom deste projeto.
+  it("4. upsert usa COALESCE em dataModificacaoDapic -> nunca sobrescreve valor válido com null recebido depois", async () => {
+    const { upsertSalesComVendedorAtualizavel } = await import("../sync-runner");
+    await upsertSalesComVendedorAtualizavel([
+      {
+        storeId: "s1",
+        cod: "C1",
+        produto: "P1",
+        grupo: "G1",
+        quantidade: 1,
+        valorTotalLiquido: 10,
+        saleDate: new Date(),
+        dapicVendaId: 1,
+        itemIndex: 0,
+        dataModificacaoDapic: null,
+      },
+    ]);
+    const templateStrings = (executeRaw.mock.calls[0][0] as string[]).join(" ");
+    expect(templateStrings).toContain('COALESCE(EXCLUDED."dataModificacaoDapic", "Sale"."dataModificacaoDapic")');
+  });
+
+  // Cenário 5 — reprocessamento da mesma fatura (idempotência) não quebra nem duplica.
+  it("5. reprocessar a mesma fatura 2x não lança erro e grava normalmente nas 2 vezes", async () => {
+    const client = {
+      label: "cd-atacado",
+      fetchFaturas: vi.fn().mockResolvedValue([faturaFixture(5, "2026-12-01T10:00:00")]),
+      fetchFaturasModificadas: vi.fn().mockResolvedValue([]),
+      fetchFaturaProdutos: vi.fn((id: number) => Promise.resolve([produtoFixture(id)])),
+      fetchFaturaDetalhe: vi.fn().mockResolvedValue(null),
+    } as unknown as DapicClient;
+
+    const { syncFaturas } = await import("../sync-runner");
+    await expect(syncFaturas(client, "store-cd", null, 1, new Map())).resolves.toBeTruthy();
+    executeRaw.mockClear();
+    await expect(syncFaturas(client, "store-cd", null, 1, new Map())).resolves.toBeTruthy();
+    expect(executeRaw).toHaveBeenCalledTimes(1);
+  });
+
+  // Cenário 6 — falha ao processar o valor de DataModificacao (string inválida, não parseável)
+  // nunca derruba a sincronização real — a venda continua sendo gravada, só o campo novo fica
+  // null, com aviso no log (não verificado aqui, só o comportamento observável).
+  it("6. DataModificacao com valor inválido/não-parseável -> sync continua normal, campo grava null", async () => {
+    const client = {
+      label: "cd-atacado",
+      fetchFaturas: vi.fn().mockResolvedValue([faturaFixture(6, "isso-não-é-uma-data")]),
+      fetchFaturasModificadas: vi.fn().mockResolvedValue([]),
+      fetchFaturaProdutos: vi.fn((id: number) => Promise.resolve([produtoFixture(id)])),
+      fetchFaturaDetalhe: vi.fn().mockResolvedValue(null),
+    } as unknown as DapicClient;
+
+    const { syncFaturas } = await import("../sync-runner");
+    const resultado = await expect(syncFaturas(client, "store-cd", null, 1, new Map())).resolves.toBeTruthy();
+    const resultadoReal = await syncFaturas(client, "store-cd", null, 1, new Map());
+    expect(resultadoReal.vendas).toBe(1);
+    const valores = executeRaw.mock.calls[executeRaw.mock.calls.length - 1][1] as unknown as { values: unknown[] };
+    expect(valores.values[valores.values.length - 1]).toBeNull();
+  });
+
+  // Cenário 7 — compatibilidade com o fluxo de cancelamentos: reconciliarCancelamentosFaturas
+  // nunca tocou e continua sem tocar em dataModificacaoDapic (só status/canceladaEm) — a
+  // instrumentação não interfere na reconciliação já existente.
+  it("7. reconciliarCancelamentosFaturas continua marcando cancelamento normalmente, sem tocar em dataModificacaoDapic", async () => {
+    const faturaCancelada: import("@/lib/connectors/dapic").DapicFatura = {
+      ...faturaFixture(7, "2026-12-01T10:00:00"),
+      Status: "Cancelado",
+    };
+    const client = {
+      label: "cd-atacado",
+      fetchFaturasModificadas: vi.fn().mockResolvedValue([faturaCancelada]),
+      fetchFaturaProdutos: vi.fn((id: number) => Promise.resolve([produtoFixture(id)])),
+    } as unknown as DapicClient;
+    saleUpdateMany.mockResolvedValue({ count: 1 });
+
+    const { reconciliarCancelamentosFaturas } = await import("../sync-runner");
+    const resultado = await reconciliarCancelamentosFaturas(client, "store-cd", null);
+
+    expect(resultado.saleUpdates).toBe(1);
+    const chamada = saleUpdateMany.mock.calls[0][0] as { data: Record<string, unknown> };
+    expect(chamada.data).toEqual({ status: "Cancelada", canceladaEm: expect.any(Date) });
+    expect(chamada.data).not.toHaveProperty("dataModificacaoDapic");
+  });
+});
+
 // Achado real (2026-11-24, pedido do Rodrigo: "não quero que matéria prima tenha no radar"):
 // /armazenadores/produtos mistura produto acabado com insumo de produção (ilhós, zíper, tecido,
 // embalagem) — insumo sempre vem com Grupo null, produto acabado sempre tem Grupo. syncEstoque

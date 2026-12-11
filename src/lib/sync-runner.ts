@@ -23,6 +23,29 @@ function toDateStr(d: Date) {
   return d.toISOString().slice(0, 10);
 }
 
+// Fase 0 de instrumentação passiva (2026-12-11, pedido do Rodrigo) — só CAPTURA o DataModificacao
+// que a /faturas da DAPIC já manda, nunca inventa. Qualquer problema aqui (campo ausente, data
+// inválida, ou qualquer erro inesperado) vira null + log de aviso, NUNCA uma exceção — a
+// instrumentação não pode, em nenhuma circunstância, derrubar ou atrasar o sync real (ver
+// Sale.dataModificacaoDapic no schema pro porquê de null nunca significar "não mudou").
+function parseDataModificacaoDapicSegura(raw: string | null | undefined, faturaId: number): Date | null {
+  try {
+    if (!raw) {
+      console.warn(`[instrumentacao] fatura ${faturaId}: DAPIC não mandou DataModificacao nesta sync`);
+      return null;
+    }
+    const data = parseDapicDateTime(raw);
+    if (isNaN(data.getTime())) {
+      console.warn(`[instrumentacao] fatura ${faturaId}: DataModificacao recebida é inválida ("${raw}")`);
+      return null;
+    }
+    return data;
+  } catch (e) {
+    console.warn(`[instrumentacao] fatura ${faturaId}: falha ao processar DataModificacao, seguindo sem o dado:`, e);
+    return null;
+  }
+}
+
 // Carrega o índice de ClienteCadastro 1x por chamada de syncVendas/syncFaturas (não 1x por
 // venda) — ver cliente-cadastro-link.ts pro porquê do índice O(1) em vez de escanear a tabela
 // inteira (26k+ linhas) item a item. Resolve Sale.clienteCadastroId/clienteCadastroMatchConfianca
@@ -589,7 +612,8 @@ export async function upsertSalesComVendedorAtualizavel(saleData: Prisma.SaleCre
         ${randomUUID()}, ${s.storeId}, ${s.cod}, ${s.produto}, ${s.grupo}, ${s.cor ?? null}, ${s.tamanho ?? null},
         ${s.colecao ?? null}, ${s.marca ?? null}, ${s.clienteNome ?? null}, ${s.vendedor ?? null}, ${s.tabelaPreco ?? null},
         ${s.cidade ?? null}, ${s.estado ?? null}, ${s.quantidade}, ${s.valorTotalLiquido}, ${s.saleDate},
-        ${s.dapicVendaId}, ${s.itemIndex}, ${s.clienteCadastroId ?? null}, (${s.clienteCadastroMatchConfianca ?? null})::"ClienteCadastroMatchConfianca"
+        ${s.dapicVendaId}, ${s.itemIndex}, ${s.clienteCadastroId ?? null}, (${s.clienteCadastroMatchConfianca ?? null})::"ClienteCadastroMatchConfianca",
+        ${s.dataModificacaoDapic ?? null}
       )`
     );
 
@@ -598,7 +622,8 @@ export async function upsertSalesComVendedorAtualizavel(saleData: Prisma.SaleCre
         "id", "storeId", "cod", "produto", "grupo", "cor", "tamanho",
         "colecao", "marca", "clienteNome", "vendedor", "tabelaPreco",
         "cidade", "estado", "quantidade", "valorTotalLiquido", "saleDate",
-        "dapicVendaId", "itemIndex", "clienteCadastroId", "clienteCadastroMatchConfianca"
+        "dapicVendaId", "itemIndex", "clienteCadastroId", "clienteCadastroMatchConfianca",
+        "dataModificacaoDapic"
       )
       VALUES ${Prisma.join(values)}
       ON CONFLICT ("storeId", "dapicVendaId", "itemIndex") DO UPDATE SET
@@ -615,7 +640,13 @@ export async function upsertSalesComVendedorAtualizavel(saleData: Prisma.SaleCre
         -- recalculava "esperado" certo mas nunca gravava — o banco ficava travado no valor velho pra
         -- sempre, e reconciliarLotePersistido alertava pra sempre, sync após sync, sem nenhuma
         -- correção automática possível. Mesmo princípio já aplicado a "vendedor" acima.
-        "valorTotalLiquido" = EXCLUDED."valorTotalLiquido"
+        "valorTotalLiquido" = EXCLUDED."valorTotalLiquido",
+        -- Fase 0 de instrumentação (2026-12-11): COALESCE, nunca sobrescreve com null um valor já
+        -- válido — mesmo padrão já usado pra "colecao" em Gift/Return (ver essas funções abaixo).
+        -- syncVendas (demais lojas, via /vendaspdv) nunca manda este campo — EXCLUDED vem null
+        -- nesse caminho, e o COALESCE preserva o que já estava (sempre null, já que nunca foi
+        -- setado), sem nenhuma mudança de comportamento pra essas lojas.
+        "dataModificacaoDapic" = COALESCE(EXCLUDED."dataModificacaoDapic", "Sale"."dataModificacaoDapic")
     `;
   }
 
@@ -683,7 +714,7 @@ export async function upsertGiftsComColecaoAtualizavel(giftData: Prisma.GiftCrea
       (g) => Prisma.sql`(
         ${randomUUID()}, ${g.storeId}, ${g.cod}, ${g.produto}, ${g.grupo}, ${g.cor ?? null}, ${g.tamanho ?? null},
         ${g.colecao ?? null}, ${g.marca ?? null}, ${g.clienteNome ?? null}, ${g.quantidade}, ${g.valorTotalLiquido},
-        ${g.giftDate}, ${g.dapicVendaId}, ${g.itemIndex}
+        ${g.giftDate}, ${g.dapicVendaId}, ${g.itemIndex}, ${g.dataModificacaoDapic ?? null}
       )`
     );
 
@@ -691,11 +722,14 @@ export async function upsertGiftsComColecaoAtualizavel(giftData: Prisma.GiftCrea
       INSERT INTO "Gift" (
         "id", "storeId", "cod", "produto", "grupo", "cor", "tamanho",
         "colecao", "marca", "clienteNome", "quantidade", "valorTotalLiquido",
-        "giftDate", "dapicVendaId", "itemIndex"
+        "giftDate", "dapicVendaId", "itemIndex", "dataModificacaoDapic"
       )
       VALUES ${Prisma.join(values)}
       ON CONFLICT ("storeId", "dapicVendaId", "itemIndex") DO UPDATE SET
-        "colecao" = COALESCE(EXCLUDED."colecao", "Gift"."colecao")
+        "colecao" = COALESCE(EXCLUDED."colecao", "Gift"."colecao"),
+        -- Fase 0 de instrumentação (2026-12-11) — mesmo padrão de "colecao" acima e de
+        -- Sale.dataModificacaoDapic (ver upsertSalesComVendedorAtualizavel).
+        "dataModificacaoDapic" = COALESCE(EXCLUDED."dataModificacaoDapic", "Gift"."dataModificacaoDapic")
     `;
   }
 }
@@ -796,6 +830,10 @@ export async function syncFaturas(
       { dapicIdCliente: fatura.IdCliente ?? null, clienteNome: fatura.Cliente ?? null },
       clienteCadastroIndex
     );
+    // Fase 0 de instrumentação (ver comentário em parseDataModificacaoDapicSegura acima) — 1 valor
+    // por fatura, igual aos demais campos fatura-level (clienteNome, cidade, estado) já replicados
+    // em cada item/linha.
+    const dataModificacaoDapic = parseDataModificacaoDapicSegura(fatura.DataModificacao, fatura.Id);
 
     produtos.forEach((item, pos) => {
       const itemIndex = itemIndexes[pos];
@@ -815,6 +853,7 @@ export async function syncFaturas(
           quantidade: item.Quantidade,
           valorTotalLiquido: item.Valores.ValorTotal,
           giftDate: saleDate,
+          dataModificacaoDapic,
         });
         return;
       }
@@ -851,6 +890,7 @@ export async function syncFaturas(
         tabelaPreco,
         codigo: fatura.Codigo ?? null,
         saleDate,
+        dataModificacaoDapic,
       });
     });
   }

@@ -537,6 +537,18 @@ model Sale {
   status            String    @default("Fechada")
   canceladaEm       DateTime?
 
+  // Fase 0 de instrumentação passiva (2026-12-11, pedido do Rodrigo) — grava o `DataModificacao`
+  // que a API de /faturas já manda, SEM mudar nenhum comportamento do sync (nenhuma consulta à
+  // DAPIC é pulada por causa deste campo — ver syncFaturas em sync-runner.ts). Objetivo: construir
+  // histórico real pra decidir DEPOIS (Fase 1, NÃO implementada ainda) se dá pra evitar rebuscar
+  // detalhe de fatura que não mudou desde a última sync. Nullable sempre: null significa "a API
+  // não mandou o campo nesta sync" ou "nunca foi capturado" — NUNCA "não mudou" (distinção
+  // importante pra qualquer decisão futura de pular consulta). Nunca sobrescrito com null quando
+  // já existe um valor válido gravado (ver COALESCE no upsert, upsertSalesComVendedorAtualizavel).
+  // Só preenchido hoje pelo caminho /faturas (cd-atacado) — Sale vindo de /vendaspdv (demais lojas)
+  // fica null de propósito, fora do escopo desta instrumentação.
+  dataModificacaoDapic DateTime?
+
   // Vínculo real com ClienteCadastro — substitui o casamento só-por-nome na hora de identificar
   // "é o mesmo cliente" (ver ClienteCadastroMatchConfianca acima pro porquê de ID vs NOME, e
   // cac.ts/montarMotivoLimitacao pra limitação que isso resolve). Nullable e HONESTO: nem toda
@@ -721,6 +733,9 @@ model Gift {
   // Mesma lógica de idempotência de Sale/Return — ver comentário lá.
   dapicVendaId      Int
   itemIndex         Int
+  // Mesma instrumentação passiva de Sale.dataModificacaoDapic (ver comentário lá) — item "Brinde"
+  // vem da MESMA fatura/chamada que os itens "Venda", então ganha o mesmo campo por consistência.
+  dataModificacaoDapic DateTime?
 
   store Store @relation(fields: [storeId], references: [id])
 
