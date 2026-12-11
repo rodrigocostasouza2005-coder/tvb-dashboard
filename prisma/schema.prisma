@@ -71,6 +71,49 @@ model Store {
   contentPerformances   ContentPerformance[]
   vendedores            Vendedor[]
   clienteAtribuicoes    ClienteVendedorAtribuicao[]
+  metasComerciais       MetaComercial[]
+}
+
+// Meta comercial mensal por canal (pedido do Rodrigo, 2026-12-11, módulo Metas Comerciais) —
+// canal é SEMPRE um Store.code real de venda (CD, Leblon, Rio Sul, Barra, ATACADO — ver
+// ORDEM_CANAL em metrics/canais.ts), a FK garante que não dá pra cadastrar meta pra um canal que
+// não existe/não vende (ex: "matriz"). 1 linha = valor VIGENTE do canal+mês+ano; editar NUNCA
+// cria uma 2ª linha — upsertMetaComercial (metas-comerciais.ts) sobrescreve e grava o histórico
+// (mesmo padrão de EstoqueMinimoManual/EstoqueMinimoManualHistorico — tabela-pai guarda o atual,
+// nunca apaga; tabela-filha é append-only).
+model MetaComercial {
+  id            String   @id @default(cuid())
+  ano           Int
+  mes           Int // 1-12
+  storeId       String
+  valorMeta     Float
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  criadoPor     String?
+  atualizadoPor String?
+
+  store     Store                    @relation(fields: [storeId], references: [id])
+  historico MetaComercialHistorico[]
+
+  @@unique([storeId, ano, mes])
+  @@index([ano, mes])
+}
+
+// Histórico de alteração de meta — mesmo padrão exato de EstoqueMinimoManualHistorico (valor
+// único, não multi-campo como ClassificacaoProdutoHistorico, porque MetaComercial só tem 1 campo
+// editável de verdade: valorMeta). Append-only, nunca apagado. Só grava uma linha quando o valor
+// muda de verdade (ver upsertMetaComercial) — editar com o MESMO valor não gera histórico à toa.
+model MetaComercialHistorico {
+  id              String   @id @default(cuid())
+  metaComercialId String
+  valorAnterior   Float?
+  valorNovo       Float?
+  alteradoEm      DateTime @default(now())
+  alteradoPor     String?
+
+  metaComercial MetaComercial @relation(fields: [metaComercialId], references: [id])
+
+  @@index([metaComercialId])
 }
 
 // Vendedor como entidade de verdade (2026-09-21) — até aqui "vendedor" só existia como texto
