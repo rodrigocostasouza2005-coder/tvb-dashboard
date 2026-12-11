@@ -71,10 +71,25 @@ function ProdutoTabela({ produto, variantes }: { produto: string; variantes: Com
             </tr>
           </thead>
           <tbody>
+            {/* Linha de total por produto (pedido do Rodrigo) — soma o estoque de todas as
+                variantes por loja, no topo da tabela (visível assim que abre, sem rolar até o
+                fim). Só soma estoqueAtual; não tem diagnóstico próprio (é agregado de várias
+                variantes com diagnósticos possivelmente diferentes entre si). */}
+            <tr className="border-b-2 border-[var(--gridline)] bg-[var(--page-plane)] font-semibold">
+              <td className="px-3 py-1.5 whitespace-nowrap text-[var(--text-primary)]">Total</td>
+              {lojas.map((loja) => {
+                const total = variantes.reduce((s, v) => s + (v.porLoja.find((x) => x.storeId === loja.storeId)?.estoqueAtual ?? 0), 0);
+                return (
+                  <td key={loja.storeId} className="px-3 py-1.5 text-right tabular-nums text-[var(--text-primary)]" colSpan={2}>
+                    {formatNumero(total)}
+                  </td>
+                );
+              })}
+            </tr>
             {variantes.map((v) => (
               <tr key={v.cod} className="border-b border-[var(--gridline)] last:border-0">
                 <td className="px-3 py-1.5 whitespace-nowrap text-[var(--text-secondary)]">
-                  {v.cor ?? "—"} · {v.tamanho ?? "—"} <span className="text-[var(--text-muted)]">({v.cod})</span>
+                  {v.tamanho ?? "—"} <span className="text-[var(--text-muted)]">({v.cod})</span>
                 </td>
                 {lojas.map((loja) => {
                   const l = v.porLoja.find((x) => x.storeId === loja.storeId);
