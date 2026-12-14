@@ -15,6 +15,7 @@ export * from "./black-friday";
 export * from "./canais";
 export * from "./metas-comerciais";
 export * from "./desempenho-comercial";
+export * from "./compras-contexto-comercial";
 export * from "./planejamento-estoque";
 export * from "./planejamento-grade";
 export * from "./planejamento-avaliacao";

@@ -14,11 +14,12 @@ import {
   getPremissasCrescimento,
   getVisaoAnaliticaMapaCompras,
   getHistoricoEstoquePorCanal,
+  getContextoComercialMes,
 } from "@/lib/metrics";
 import { StatusComercialProduto, TipoCompraProduto } from "@prisma/client";
 import { getGrupoRestriction } from "@/lib/permissions";
 import { requireTabAccess } from "@/lib/tabs";
-import { toArray, type RawSearchParams } from "@/lib/filters";
+import { toArray, todayBrasiliaStr, type RawSearchParams } from "@/lib/filters";
 import { MatrizCompras } from "./mapa-compras-grid";
 import { InteligenciaFiltros } from "./inteligencia/filtros";
 import { ConsolidadoView } from "./inteligencia/consolidado-view";
@@ -29,6 +30,7 @@ import { FiltrosAnalitica } from "./visao-analitica/filtros-analitica";
 import { VisaoAnaliticaView } from "./visao-analitica/visao-analitica-view";
 import { MapaEstoqueEDemanda } from "./visao-analitica/mapa-estoque-demanda";
 import { IndicadoresComerciaisCompras } from "./planejamento-mensal/indicadores-comerciais-compras";
+import { ContextoComercialCompras } from "./planejamento-mensal/contexto-comercial-compras";
 import { PremissasDrawer } from "./premissas-drawer";
 import { DetalhamentoModal } from "./detalhamento-modal";
 
@@ -152,6 +154,17 @@ export default async function MapaComprasPage({ searchParams }: { searchParams: 
   // ativo nesta aba, só pra validar a compra sugerida, nunca uma recomendação nova.
   const historicoEstoque =
     aba === "analitica" ? await getHistoricoEstoquePorCanal({ grupoIn: grupoIn && grupoIn.length > 0 ? grupoIn : undefined }) : null;
+
+  // Parte 5 do módulo Metas Comerciais (2026-12-11) — contexto comercial é sempre do mês ATUAL
+  // (Brasília), independente dos meses de projeção filtrados nesta tela — "ritmo pra bater a meta
+  // agora" não depende de qual mês futuro o comprador está olhando na matriz.
+  const contextoComercial =
+    aba === "planejamento"
+      ? await (() => {
+          const [anoAtualStr, mesAtualStr] = todayBrasiliaStr(new Date()).split("-");
+          return getContextoComercialMes(Number(anoAtualStr), Number(mesAtualStr));
+        })()
+      : null;
 
   function queryAtual(): Record<string, string | string[] | undefined> {
     return {
@@ -300,6 +313,8 @@ export default async function MapaComprasPage({ searchParams }: { searchParams: 
               </li>
             </ol>
           </div>
+
+          {contextoComercial && <ContextoComercialCompras contexto={contextoComercial} />}
 
           <IndicadoresComerciaisCompras grupos={grupos} queryBase={queryAtual()} />
 
