@@ -1368,7 +1368,8 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise
 // Um "attempt" da sync inteira — devolve o resumo em caso de sucesso, ou lança em caso de erro.
 // Separado de runSync() pra permitir tentar de novo (retryBudgetMs) sem duplicar a lógica de
 // notificação/log, que só acontece uma vez, no fim, em runSync().
-async function doSync() {
+async function doSync(options: { apenasLojasFisicas?: boolean } = {}) {
+  const { apenasLojasFisicas = false } = options;
   // Instrumentação de tempo (2026-11-26, pós-incidente de 15h+ travado): se isso voltar a ficar
   // lento, dá pra ver onde via `vercel logs`, sem precisar criar rota de diagnóstico de novo.
   const doSyncInicio = Date.now();
@@ -1388,8 +1389,13 @@ async function doSync() {
   // no loop de estoque/vendas abaixo duplicaria a busca de estoque das outras lojas (o token da
   // matriz enxerga tudo) e arriscaria timeout de novo à toa. Sincronizada à parte, em paralelo.
   const allClients = createDapicClients();
-  const clients = allClients.filter((c) => c.label !== "matriz");
-  const matrizClient = allClients.find((c) => c.label === "matriz");
+  // Parte 2026-12-14 (pedido do Rodrigo: cron de 30min só pra lojas físicas, cd-atacado continua
+  // nos 5 horários fixos — ver auditoria do sync a cada 30min): cd-atacado consome ~720-783s dos
+  // 800s de orçamento MESMO rodando só 5x/dia (reconciliação de faturas de 7 dias fixa, sem
+  // cache), então repetir esse custo 48x/dia agravaria o 429 já observado. matriz também fica de
+  // fora (só serve pra ordensProducao, não faz parte do escopo "lojas físicas").
+  const clients = allClients.filter((c) => c.label !== "matriz" && (!apenasLojasFisicas || c.label !== "cd-atacado"));
+  const matrizClient = apenasLojasFisicas ? undefined : allClients.find((c) => c.label === "matriz");
 
   async function syncOneClient(client: DapicClient): Promise<ResultadoLoja> {
     let primaryStoreId: string | null = null;
@@ -1781,7 +1787,11 @@ async function doSync() {
 // completa já leva ~130-280s sozinha — maxDuration é 300s — então normalmente cabe só mais 1-2
 // tentativas, não um número fixo; por isso o retry é por orçamento de tempo, não por contagem).
 export const SYNC_LOCK_ID = "sync";
-const SYNC_LOCK_STALE_MIN = 6;
+// Era 6min até 2026-12-14 — menor que o runtime real de cd-atacado sozinho (720-783s medido,
+// ~12-13min), então uma execução de cd-atacado genuinamente em andamento (não travada, só lenta)
+// podia ser tratada como "processo morto" e liberar uma 2ª tentativa concorrente sobre o mesmo
+// dado (achado na auditoria pré cron de 30min). Subido pra cobrir o pior caso real com folga.
+const SYNC_LOCK_STALE_MIN = 15;
 export const RECOVERY_LOCK_ID = "recovery";
 const RECOVERY_LOCK_STALE_MIN = 20;
 export const CANCELAMENTOS_LOCK_ID = "cancelamentos";
@@ -2382,21 +2392,21 @@ export async function getSyncStatusDetalhado(): Promise<SyncStatusDetalhado> {
   };
 }
 
-export async function runSync(options: { silent?: boolean; retryBudgetMs?: number; checkDuplicates?: boolean } = {}) {
-  const { silent = false, retryBudgetMs = 0, checkDuplicates = false } = options;
+export async function runSync(options: { silent?: boolean; retryBudgetMs?: number; checkDuplicates?: boolean; apenasLojasFisicas?: boolean } = {}) {
+  const { silent = false, retryBudgetMs = 0, checkDuplicates = false, apenasLojasFisicas = false } = options;
 
   if (!(await acquireSyncLock())) {
     return NextResponse.json({ ok: true, skipped: true, reason: "outra sincronização já em andamento" });
   }
 
   try {
-    return await runSyncLocked(silent, retryBudgetMs, checkDuplicates);
+    return await runSyncLocked(silent, retryBudgetMs, checkDuplicates, apenasLojasFisicas);
   } finally {
     await releaseSyncLock();
   }
 }
 
-async function runSyncLocked(silent: boolean, retryBudgetMs: number, checkDuplicates: boolean) {
+async function runSyncLocked(silent: boolean, retryBudgetMs: number, checkDuplicates: boolean, apenasLojasFisicas = false) {
   const start = Date.now();
   let lastMessage = "";
   let attempt = 0;
@@ -2412,7 +2422,7 @@ async function runSyncLocked(silent: boolean, retryBudgetMs: number, checkDuplic
   do {
     attempt++;
     try {
-      const result = await doSync();
+      const result = await doSync({ apenasLojasFisicas });
       const agora = new Date().toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo" });
       if (!silent) {
         const tResumo = Date.now();
@@ -2494,7 +2504,7 @@ async function runSyncLocked(silent: boolean, retryBudgetMs: number, checkDuplic
 }
 
 // Vercel Cron chama via GET com "Authorization: Bearer <CRON_SECRET>" automático.
-export async function handleSyncGet(request: NextRequest, options?: { silent?: boolean; retryBudgetMs?: number; checkDuplicates?: boolean }) {
+export async function handleSyncGet(request: NextRequest, options?: { silent?: boolean; retryBudgetMs?: number; checkDuplicates?: boolean; apenasLojasFisicas?: boolean }) {
   const auth = request.headers.get("authorization");
   if (!process.env.CRON_SECRET || auth !== `Bearer ${process.env.CRON_SECRET}`) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
@@ -2503,7 +2513,7 @@ export async function handleSyncGet(request: NextRequest, options?: { silent?: b
 }
 
 // Disparo manual (ex: pra testar), com o segredo num header próprio.
-export async function handleSyncPost(request: NextRequest, options?: { silent?: boolean; retryBudgetMs?: number; checkDuplicates?: boolean }) {
+export async function handleSyncPost(request: NextRequest, options?: { silent?: boolean; retryBudgetMs?: number; checkDuplicates?: boolean; apenasLojasFisicas?: boolean }) {
   const secret = request.headers.get("x-cron-secret");
   if (!process.env.CRON_SECRET || secret !== process.env.CRON_SECRET) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });

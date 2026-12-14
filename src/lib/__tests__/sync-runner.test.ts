@@ -371,8 +371,8 @@ describe("acquireSyncLock — bloqueio mútuo entre sync/recovery/cancelamentos"
   });
 
   it("lock 'sync' stale (passou do staleMin) NÃO bloqueia 'recovery'", async () => {
-    const dezMinutosAtras = new Date(Date.now() - 10 * 60_000);
-    syncLockFindMany.mockResolvedValue([{ id: "sync", startedAt: dezMinutosAtras, finishedAt: null }]); // staleMin do "sync" é 6
+    const vinteMinutosAtras = new Date(Date.now() - 20 * 60_000);
+    syncLockFindMany.mockResolvedValue([{ id: "sync", startedAt: vinteMinutosAtras, finishedAt: null }]); // staleMin do "sync" é 15 (ver SYNC_LOCK_STALE_MIN, 2026-12-14: cobre o runtime real de cd-atacado, ~12-13min)
 
     const { acquireSyncLock, RECOVERY_LOCK_ID } = await import("../sync-runner");
     const ok = await acquireSyncLock(RECOVERY_LOCK_ID, 20);
@@ -2080,5 +2080,77 @@ describe("checkForDuplicateSales — janela de 30 dias (achado de timeout em pro
     expect(resultado).not.toBeNull();
     expect(resultado).toContain("Devoluções: 1 grupo(s) duplicado(s)");
     expect(resultado).not.toContain("Vendas:");
+  });
+});
+
+// Pedido do Rodrigo em 2026-12-14 (depois da auditoria de rate-limit DAPIC pro cron de 30min):
+// a rota /api/sync-frequent passa a rodar apenasLojasFisicas:true — cd-atacado e matriz NUNCA
+// podem ser tocados por essa opção, senão o cron de 30min repetiria o gargalo de 720-783s medido
+// 48x/dia em vez de 5x/dia (ver comentário em doSync/sync-runner.ts).
+describe("doSync({ apenasLojasFisicas: true }) — cron de 30min só pra lojas físicas", () => {
+  it("nunca chama a API de cd-atacado nem de matriz, só das lojas físicas", async () => {
+    storeFindFirst.mockResolvedValue(null);
+    storeCreate.mockImplementation(({ data }: { data: { code: string } }) => Promise.resolve({ id: `store-${data.code}` }));
+
+    const fetchArmazenadoresCdAtacado = vi.fn().mockResolvedValue([{ Id: 3, Descricao: "CD" }]);
+    const fetchOrdensProducaoMatriz = vi.fn().mockResolvedValue([]);
+
+    const cdAtacado = {
+      label: "cd-atacado",
+      fetchArmazenadores: fetchArmazenadoresCdAtacado,
+      fetchEstoqueTodosArmazenadores: () => Promise.resolve([]),
+      fetchFaturas: () => Promise.resolve([]),
+      fetchFaturasModificadas: () => Promise.resolve([]),
+      fetchClientes: () => Promise.resolve([]),
+      fetchParcelas: () => Promise.resolve([]),
+    } as unknown as DapicClient;
+    const matrizClient = { label: "matriz", fetchOrdensProducaoProdutos: fetchOrdensProducaoMatriz } as unknown as DapicClient;
+    const lojaFisica = {
+      label: "leblon",
+      fetchArmazenadores: () => Promise.resolve([{ Id: 1, Descricao: "Leblon" }]),
+      fetchEstoqueTodosArmazenadores: () =>
+        Promise.resolve([{ IdArmazenador: 1, IdGradeProduto: 100, Produto: "Camisa Y", Grupo: "Camisas", QuantidadeReal: 5 }]),
+      fetchVendasPdv: () => Promise.resolve([]),
+      fetchVendaPdvDetalhe: () => Promise.resolve(null),
+      fetchVendasPdvModificadas: () => Promise.resolve([]),
+      fetchFaturas: () => Promise.resolve([]),
+      fetchFaturasModificadas: () => Promise.resolve([]),
+    } as unknown as DapicClient;
+
+    createDapicClientsMock.mockImplementationOnce(() => [lojaFisica, cdAtacado, matrizClient]);
+
+    const { runSync } = await import("../sync-runner");
+    const response = await runSync({ silent: true, apenasLojasFisicas: true });
+
+    expect(response.status ?? 200).not.toBe(500);
+    expect(fetchArmazenadoresCdAtacado).not.toHaveBeenCalled();
+    expect(fetchOrdensProducaoMatriz).not.toHaveBeenCalled();
+
+    const stockLogCall = syncLogCreate.mock.calls.find((c) => c[0]?.data?.source === "STOCK");
+    expect(stockLogCall?.[0]?.data?.status).toBe("SUCCESS");
+    expect(stockLogCall?.[0]?.data?.recordsSynced).toBe(1); // só o estoque da loja física (1 linha), nunca o de cd-atacado
+  });
+
+  it("sem apenasLojasFisicas (padrão dos 5 crons fixos) continua incluindo cd-atacado normalmente", async () => {
+    storeFindFirst.mockResolvedValue(null);
+    storeCreate.mockImplementation(({ data }: { data: { code: string } }) => Promise.resolve({ id: `store-${data.code}` }));
+
+    const fetchArmazenadoresCdAtacado = vi.fn().mockResolvedValue([{ Id: 3, Descricao: "CD" }]);
+    const cdAtacado = {
+      label: "cd-atacado",
+      fetchArmazenadores: fetchArmazenadoresCdAtacado,
+      fetchEstoqueTodosArmazenadores: () => Promise.resolve([]),
+      fetchFaturas: () => Promise.resolve([]),
+      fetchFaturasModificadas: () => Promise.resolve([]),
+      fetchClientes: () => Promise.resolve([]),
+      fetchParcelas: () => Promise.resolve([]),
+    } as unknown as DapicClient;
+
+    createDapicClientsMock.mockImplementationOnce(() => [cdAtacado]);
+
+    const { runSync } = await import("../sync-runner");
+    await runSync({ silent: true });
+
+    expect(fetchArmazenadoresCdAtacado).toHaveBeenCalled();
   });
 });
