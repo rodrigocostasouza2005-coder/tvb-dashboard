@@ -10,6 +10,7 @@ import { useTransition } from "react";
 const ABAS = [
   { key: "analitica", label: "Visão Analítica" },
   { key: "planejamento", label: "Planejamento Mensal" },
+  { key: "consolidado", label: "Consolidado" },
 ] as const;
 
 export function TabsNav({ basePath, abaAtiva }: { basePath: string; abaAtiva: string }) {
