@@ -49,9 +49,10 @@ export type TabKey =
   | "custo-familia"
   | "atacado-custo-familia"
   | "black-friday"
-  | "qualidade-dados";
+  | "qualidade-dados"
+  | "metas-comerciais";
 
-export type TabGroup = "visao-geral" | "resumo-dia" | "vendas" | "estoque" | "atacado" | "clientes" | "marketing" | "pesquisa" | "lamina" | "performance" | "black-friday" | "qualidade-dados";
+export type TabGroup = "visao-geral" | "resumo-dia" | "vendas" | "estoque" | "atacado" | "clientes" | "marketing" | "pesquisa" | "lamina" | "performance" | "black-friday" | "qualidade-dados" | "metas-comerciais";
 
 export type TabEntry =
   // `parent` é opcional e só existe pra marcar uma tab como FILHA de outra tab do MESMO group,
@@ -161,6 +162,14 @@ export const TABS: TabEntry[] = [
   // histórico/tendência de sincronização por fonte, além da última tentativa já visível no
   // dropdown do header (sync-status-indicator.tsx). Só leitura de SyncLog já existente.
   { key: "qualidade-dados", label: "Qualidade de Dados", href: "/dashboard/qualidade-dados", group: "qualidade-dados" },
+
+  // Metas Comerciais (pedido do Rodrigo, 2026-12-11) — import de meta de faturamento por canal
+  // (Excel) + dashboard de desempenho (meta x realizado, ritmo, projeção). Grupo próprio (igual
+  // Black Friday) em vez de entrar dentro de "vendas": é dado financeiro/estratégico, com 2
+  // sub-abas internas (Metas / Desempenho, ver tabs-nav-metas.tsx) sob uma única entrada de menu
+  // e um único ponto de controle de acesso — nunca duas TabKey pra não esquecer de liberar uma
+  // das duas (achado real documentado na missão: "mapa-compras" já teve esse tipo de lacuna).
+  { key: "metas-comerciais", label: "Metas Comerciais", href: "/dashboard/metas-comerciais", group: "metas-comerciais" },
 ];
 
 export const GROUPS: { key: TabGroup; label: string; single?: boolean }[] = [
@@ -176,6 +185,7 @@ export const GROUPS: { key: TabGroup; label: string; single?: boolean }[] = [
   { key: "pesquisa", label: "Pesquisa", single: true },
   { key: "performance", label: "Performance" },
   { key: "qualidade-dados", label: "Qualidade de Dados", single: true },
+  { key: "metas-comerciais", label: "Metas Comerciais", single: true },
 ];
 
 const BLOCKED_BY_DEFAULT_FOR_VENDEDOR: TabKey[] = [
@@ -205,6 +215,10 @@ const BLOCKED_BY_DEFAULT_FOR_VENDEDOR: TabKey[] = [
   // compra. Rodrigo confirmou (2026-12-07): bloquear por padrão, mesmo padrão de Performance/
   // Black Friday/Analytics do Site/Qualidade de Dados — admin libera manualmente se quiser.
   "mapa-compras",
+  // Metas Comerciais (pedido confirmado do Rodrigo, 2026-12-11): mesma régua de dado financeiro/
+  // estratégico já aplicada a Black Friday/Performance/Analytics do Site/Mapa de Compras — admin
+  // libera manualmente por vendedor se quiser.
+  "metas-comerciais",
 ];
 
 export function defaultAllowedTabs(role: Role): TabKey[] {

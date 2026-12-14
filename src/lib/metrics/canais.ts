@@ -90,6 +90,14 @@ export function montarVendasPorCanal(
   });
 }
 
+// Os 5 Store reais de canal comercial (ORDEM_CANAL), ordenados — usado por Metas Comerciais pra
+// sempre mostrar os 5 canais mesmo quando algum não tem meta/dado cadastrado ainda (nunca
+// esconder um canal real porque ele está vazio num recorte específico).
+export async function getCanaisComerciais(): Promise<{ id: string; code: string; name: string }[]> {
+  const stores = await prisma.store.findMany({ where: { code: { in: ORDEM_CANAL } }, select: { id: true, code: true, name: true } });
+  return stores.sort((a, b) => ORDEM_CANAL.indexOf(a.code) - ORDEM_CANAL.indexOf(b.code));
+}
+
 export async function getVendasPorCanal(filters: DashboardFilters): Promise<CanalVendasRow[]> {
   const where = saleWhere(filters);
   // Achado real (2026-11-06): a lista de lojas vinha SEMPRE com os 5 canais de ORDEM_CANAL,
