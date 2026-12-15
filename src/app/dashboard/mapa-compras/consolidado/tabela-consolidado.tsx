@@ -69,18 +69,27 @@ export function TabelaConsolidado({ dados }: { dados: ConsolidadoMapaCompras }) 
   }
 
   return (
-    <div className="overflow-auto rounded-lg border border-[var(--border)]" style={{ maxHeight: "70vh" }}>
-      {/* border-separate (não border-collapse) de propósito — achado real na validação com
-          Playwright (2026-12-14): border-collapse + position:sticky produz artefato visual real
-          no Chromium (ghosting/sobreposição de texto na 1ª linha durante scroll horizontal),
-          problema documentado dessa combinação. border-spacing:0 mantém a grade visualmente
-          idêntica a collapse, sem o bug. */}
+    // scrollSnapType "x mandatory" (não "both"): causa raiz real do artefato de duplicação visual
+    // (investigação de 2026-12-14) — o scroll horizontal, quando solto pelo usuário numa posição
+    // que NÃO é um limite exato de coluna, deixa a coluna fixa renderizada com um resíduo de 1px
+    // da coluna adjacente (sub-pixel, reproduzido em Chromium E Firefox, confirmado independente
+    // de dado/DOM/CSS de layout — ver geometria/texto sempre corretos nos testes). Confirmado
+    // experimentalmente: scrollLeft em qualquer múltiplo exato da grade de colunas (ex: 184, 276,
+    // 920) sempre renderiza limpo; qualquer posição fora da grade (ex: 900, 1000) sempre mostra o
+    // artefato. scroll-snap IMPEDE o scroll de parar fora da grade — nunca deixa a condição
+    // acontecer, em vez de tentar corrigir o sintoma (will-change/transform/contain testados e
+    // NENHUM resolveu sozinho). scroll-snap-align "start" no cabeçalho E nas células de dado
+    // (abaixo) define os pontos válidos = exatamente os limites de cada coluna.
+    <div className="overflow-auto rounded-lg border border-[var(--border)]" style={{ maxHeight: "70vh", scrollSnapType: "x mandatory" }}>
+      {/* border-separate (não border-collapse) — border-collapse + position:sticky é uma fonte
+          conhecida de problema de renderização nessa combinação; border-spacing:0 mantém a grade
+          visualmente idêntica a collapse. */}
       <table className="border-separate text-[11px]" style={{ tableLayout: "fixed", borderSpacing: 0 }}>
         <thead>
           <tr>
             <th
               className="sticky left-0 top-0 z-20 border-b border-r border-[var(--border)] bg-[var(--surface-1)] px-3 py-2 text-left font-semibold text-[var(--text-primary)]"
-              style={{ width: 220, minWidth: 220 }}
+              style={{ width: 220, minWidth: 220, scrollSnapAlign: "start" }}
             >
               Indicador
             </th>
@@ -91,6 +100,7 @@ export function TabelaConsolidado({ dados }: { dados: ConsolidadoMapaCompras }) 
                 style={{
                   width: 92,
                   minWidth: 92,
+                  scrollSnapAlign: "start",
                   background: l.tipo === "projetado" ? "var(--page-plane)" : "var(--surface-1)",
                   color: l.tipo === "projetado" ? "var(--series-1)" : "var(--text-muted)",
                 }}
@@ -112,7 +122,7 @@ export function TabelaConsolidado({ dados }: { dados: ConsolidadoMapaCompras }) 
               <tr key={linhaDef.label} style={{ background: corFundo }}>
                 <td
                   className="sticky left-0 z-10 border-b border-r border-[var(--border)] px-3 py-1 text-left"
-                  style={{ width: 220, minWidth: 220, background: corFundo, fontWeight: linhaDef.destaque ? 600 : 400, color: "var(--text-secondary)" }}
+                  style={{ width: 220, minWidth: 220, scrollSnapAlign: "start", background: corFundo, fontWeight: linhaDef.destaque ? 600 : 400, color: "var(--text-secondary)" }}
                 >
                   {linhaDef.label}
                 </td>
@@ -120,7 +130,7 @@ export function TabelaConsolidado({ dados }: { dados: ConsolidadoMapaCompras }) 
                   <td
                     key={l.mes}
                     className="border-b border-r border-[var(--border)] px-2 py-1 text-right tabular-nums"
-                    style={{ fontWeight: linhaDef.destaque ? 600 : 400, color: "var(--text-primary)" }}
+                    style={{ scrollSnapAlign: "start", fontWeight: linhaDef.destaque ? 600 : 400, color: "var(--text-primary)" }}
                   >
                     {linhaDef.valor(l, cobertura)}
                   </td>
