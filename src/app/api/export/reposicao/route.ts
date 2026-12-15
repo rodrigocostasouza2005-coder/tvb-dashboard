@@ -106,14 +106,15 @@ export async function GET(request: NextRequest) {
       "Tamanho",
       "Estoque atual",
       "Média semanal (8 sem.)",
+      "Devoluções no período (já descontadas da média)",
       "Repor",
       "Motivo",
       "Origem sugerida",
       "Estoque na origem",
     ];
 
-    // Coluna "Repor" é a 8ª (1-based)
-    const REPOR_COL = 8;
+    // Coluna "Repor" é a 9ª (1-based) — deslocou 1 posição com a coluna nova de Devoluções.
+    const REPOR_COL = 9;
 
     ws.addRow(header);
 
@@ -126,6 +127,7 @@ export async function GET(request: NextRequest) {
         r.tamanho ?? "",
         r.quantidadeDisponivel,
         r.mediaVendaSemanal,
+        r.devolucoesNoPeriodo,
         r.falta,
         r.semGiroNoPeriodo
           ? "Sem venda em 8 semanas (usou o mínimo)"
