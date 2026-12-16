@@ -106,10 +106,6 @@ export default async function MapaComprasPage({ searchParams }: { searchParams: 
   ]);
 
   const todosProdutos = [...new Set(grupos.flatMap((g) => g.produtos.map((p) => p.produto)))];
-  const tamanhoPorProduto =
-    todosProdutos.length > 0
-      ? await getTamanhoBreakdown({ from: new Date(0), to: new Date(), grupoIn }, todosProdutos)
-      : new Map();
 
   const bsPorCod = new Map(bsRows.map((r) => [r.cod, r]));
   const dropPorCod = new Map(dropRows.map((r) => [r.cod, r]));
@@ -137,9 +133,21 @@ export default async function MapaComprasPage({ searchParams }: { searchParams: 
   const todasPosicoes = [...posicoesEstoque.lojas, ...(posicoesEstoque.cdSite ? [posicoesEstoque.cdSite] : [])];
   const posicaoSelecionada = todasPosicoes.find((p) => p.posicaoId === posicaoFiltro);
 
-  const visaoAnalitica =
+  // Auditoria de performance 2026-12-15 (navegação lenta no dashboard): estas 3 consultas eram
+  // disparadas em SEQUÊNCIA (await, uma após a outra), mas nenhuma delas depende do resultado das
+  // outras duas (tamanhoPorProduto só depende de `grupos`/grupoIn, já resolvidos acima;
+  // visaoAnalitica só depende de posicaoSelecionada, também já resolvido acima; historicoEstoque
+  // só depende de grupoIn). Medido no dev (instrumentação temporária, removida): em sequência,
+  // getTamanhoBreakdown ~2.3s + getVisaoAnaliticaMapaCompras ~9.7s + getHistoricoEstoquePorCanal
+  // ~12.2s somavam ~24s SÓ nesse trecho, de um total de ~25-30s da rota inteira. Juntando num único
+  // Promise.all (mesmo resultado, mesmo cálculo, só concorrência) o tempo desse trecho passa a ser
+  // o da mais lenta das três (~12.2s), não a soma — sem mudar nenhum número exibido.
+  const [tamanhoPorProduto, visaoAnalitica, historicoEstoque] = await Promise.all([
+    todosProdutos.length > 0
+      ? getTamanhoBreakdown({ from: new Date(0), to: new Date(), grupoIn }, todosProdutos)
+      : Promise.resolve(new Map()),
     aba === "analitica"
-      ? await getVisaoAnaliticaMapaCompras({
+      ? getVisaoAnaliticaMapaCompras({
           grupoIn: grupoIn && grupoIn.length > 0 ? grupoIn : undefined,
           colecaoIn: colecaoIn && colecaoIn.length > 0 ? colecaoIn : undefined,
           bestSeller: bestSellerFiltro,
@@ -147,13 +155,14 @@ export default async function MapaComprasPage({ searchParams }: { searchParams: 
           tamanho: tamanhoFiltro || undefined,
           periodoDias,
         })
-      : null;
-
-  // Histórico de estoque por canal (seção 3 do pedido do Rodrigo, 2026-11-30) — mesma fonte
-  // compartilhada com a Área Estoque (getHistoricoEstoquePorCanal), filtrado pelo mesmo grupo já
-  // ativo nesta aba, só pra validar a compra sugerida, nunca uma recomendação nova.
-  const historicoEstoque =
-    aba === "analitica" ? await getHistoricoEstoquePorCanal({ grupoIn: grupoIn && grupoIn.length > 0 ? grupoIn : undefined }) : null;
+      : Promise.resolve(null),
+    // Histórico de estoque por canal (seção 3 do pedido do Rodrigo, 2026-11-30) — mesma fonte
+    // compartilhada com a Área Estoque (getHistoricoEstoquePorCanal), filtrado pelo mesmo grupo já
+    // ativo nesta aba, só pra validar a compra sugerida, nunca uma recomendação nova.
+    aba === "analitica"
+      ? getHistoricoEstoquePorCanal({ grupoIn: grupoIn && grupoIn.length > 0 ? grupoIn : undefined })
+      : Promise.resolve(null),
+  ]);
 
   // Parte 5 do módulo Metas Comerciais (2026-12-11) — contexto comercial é sempre do mês ATUAL
   // (Brasília), independente dos meses de projeção filtrados nesta tela — "ritmo pra bater a meta
