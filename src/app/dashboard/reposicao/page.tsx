@@ -16,6 +16,7 @@ import { CollapsibleFilters } from "../collapsible-filters";
 import { MetricBarChart } from "../metric-bar-chart";
 import { ModoToggle, parseReplenishmentModo } from "./modo-toggle";
 import { MinimoManualInfo } from "./sinais";
+import { BuscaTabela } from "./busca-tabela";
 import type { ItemMinimoManual } from "@/lib/metrics";
 
 export default async function ReposicaoPage({
@@ -131,6 +132,7 @@ export default async function ReposicaoPage({
       )}
 
       {modo === "minimo" ? (
+        <BuscaTabela placeholder="Buscar por loja, produto, coleção...">
         <div className="overflow-x-auto overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--surface-1)] shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
           <table className="w-full min-w-[1150px] text-sm">
             <thead>
@@ -173,10 +175,17 @@ export default async function ReposicaoPage({
                   </td>
                 </tr>
               )}
+              <tr data-busca-sem-resultado style={{ display: "none" }}>
+                <td colSpan={10} className="px-4 py-6 text-center text-[var(--text-muted)]">
+                  Nenhum resultado pra essa busca.
+                </td>
+              </tr>
             </tbody>
           </table>
         </div>
+        </BuscaTabela>
       ) : (
+        <BuscaTabela placeholder="Buscar por loja, produto, coleção...">
         <div className="overflow-x-auto overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--surface-1)] shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
           <table className="w-full min-w-[1200px] text-sm">
             <thead>
@@ -231,6 +240,18 @@ export default async function ReposicaoPage({
                             {r.diasComDado}d de histórico
                           </span>
                         )}
+                        {r.devolucoesNoPeriodo > 0 && (
+                          <span
+                            className="rounded-full px-1.5 py-0.5 text-[10px] font-medium"
+                            style={{
+                              backgroundColor: "color-mix(in srgb, var(--text-muted) 15%, transparent)",
+                              color: "var(--text-muted)",
+                            }}
+                            title={`${r.devolucoesNoPeriodo} unidade(s) devolvida(s) neste período já foram descontadas da venda usada pra calcular essa média.`}
+                          >
+                            {r.devolucoesNoPeriodo} devolvida(s)
+                          </span>
+                        )}
                       </span>
                     )}
                   </td>
@@ -251,9 +272,15 @@ export default async function ReposicaoPage({
                   </td>
                 </tr>
               )}
+              <tr data-busca-sem-resultado style={{ display: "none" }}>
+                <td colSpan={10} className="px-4 py-6 text-center text-[var(--text-muted)]">
+                  Nenhum resultado pra essa busca.
+                </td>
+              </tr>
             </tbody>
           </table>
         </div>
+        </BuscaTabela>
       )}
     </div>
   );

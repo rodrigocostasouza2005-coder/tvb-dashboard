@@ -12,6 +12,7 @@ const stockMinimumRuleFindMany = vi.fn();
 const storeFindMany = vi.fn();
 const saleGroupBy = vi.fn();
 const saleFindMany = vi.fn();
+const returnFindMany = vi.fn();
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
@@ -20,6 +21,7 @@ vi.mock("@/lib/prisma", () => ({
     stockMinimumRule: { findMany: (...a: unknown[]) => stockMinimumRuleFindMany(...a) },
     store: { findMany: (...a: unknown[]) => storeFindMany(...a) },
     sale: { groupBy: (...a: unknown[]) => saleGroupBy(...a), findMany: (...a: unknown[]) => saleFindMany(...a) },
+    return: { findMany: (...a: unknown[]) => returnFindMany(...a) },
   },
 }));
 
@@ -47,10 +49,20 @@ function stockRow(overrides: Partial<{ storeId: string; cod: string; quantidadeD
 }
 
 beforeEach(() => {
+  // getReplenishmentPorVendas agora é cacheado em memória por filtro (cacheAsync/core.ts,
+  // revisão de 2026-12-15) — sem resetModules, o 2º teste com o MESMO filtro ({storeIds:
+  // undefined, grupoIn: undefined}, idêntico em quase todo teste aqui) reaproveitaria o
+  // resultado cacheado do 1º teste em vez de rodar os mocks novos (mesmo motivo documentado em
+  // monthlySalesByStoreCanalPrioridadeTabelaPreco.test.ts pro cache de getB2BClienteNomes).
+  vi.resetModules();
   stockMinimumRuleFindMany.mockReset().mockResolvedValue([]);
   storeFindMany.mockReset().mockResolvedValue(STORES);
   saleGroupBy.mockReset();
   saleFindMany.mockReset();
+  // Sem devolução no período por padrão — não afeta nenhum teste existente a menos que um teste
+  // sobrescreva explicitamente (ver revisão da Posição por Vendas, 2026-12-15: devolução agora é
+  // descontada da venda usada pra medir ritmo).
+  returnFindMany.mockReset().mockResolvedValue([]);
   // Sem histórico diário de estoque por padrão — não afeta diasComDado (mantém o cálculo por
   // dias-desde-1ª-venda) a menos que um teste sobrescreva explicitamente.
   stockSnapshotDiarioFindMany.mockReset().mockResolvedValue([]);

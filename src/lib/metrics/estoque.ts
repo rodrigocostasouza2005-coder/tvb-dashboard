@@ -686,15 +686,27 @@ export async function getReplenishment(filters: Pick<DashboardFilters, "storeIds
 //    sobre as últimas 8 semanas (56 dias)** em vez do literal "última semana" — suaviza semana
 //    atípica sem diluir uma mudança real de ritmo, e faz a exceção do mínimo disparar só pra
 //    quem realmente não vende há ~2 meses, não por azar de 1 semana.
-export async function getReplenishmentPorVendas(
+// Cacheado por filtro (revisão de 2026-12-15, mesmo padrão/TTL de cacheAsync+HEAVY_QUERY_CACHE_MS
+// já usado em getStockVsSales acima e em montarComparacao/distribuicao-estoque.ts) — faz 7 queries
+// (ver comentários internos), e tanto a tela quanto o export CSV chamavam isso do zero a cada
+// carregamento/exportação. O dado por trás (Sale/Return/StockSnapshot) só muda quando o sync roda,
+// não durante a navegação do usuário.
+export async function getReplenishmentPorVendas(filters: Pick<DashboardFilters, "storeIds" | "grupoIn"> & { colecaoIn?: string[] }) {
+  return cacheAsync(`replenishment-por-vendas:${JSON.stringify(filters)}`, HEAVY_QUERY_CACHE_MS, () => getReplenishmentPorVendasSemCache(filters));
+}
+
+async function getReplenishmentPorVendasSemCache(
   filters: Pick<DashboardFilters, "storeIds" | "grupoIn"> & { colecaoIn?: string[] }
 ) {
-  const [stockAll, minimumRules, allStores] = await Promise.all([
+  // colecaoIn já é aplicado dentro de latestStockSnapshots (via stockWhere, core.ts) — achado na
+  // revisão de 2026-12-15: existia um 2º filtro idêntico em JS aqui embaixo (redundante, não era
+  // bug, só refazia o mesmo corte 2x) com um comentário desatualizado dizendo que stockWhere não
+  // suportava coleção. Removido; stockWhere já cobre.
+  const [stock, minimumRules, allStores] = await Promise.all([
     latestStockSnapshots(filters),
     prisma.stockMinimumRule.findMany(),
     prisma.store.findMany(),
   ]);
-  const stock = filters.colecaoIn?.length ? stockAll.filter((s) => s.colecao && filters.colecaoIn!.includes(s.colecao)) : stockAll;
   const storeName = new Map(allStores.map((s) => [s.id, s.name]));
 
   const cdStore = allStores.find((s) => s.code === "CD") ?? null;
@@ -736,7 +748,7 @@ export async function getReplenishmentPorVendas(
   // Seller/Drop): divide pelo nº real de dias desde a 1ª venda, nunca pelos 56 dias cheios quando
   // o histórico é mais curto. Primeira venda SEM filtro de data (histórico completo, não só a
   // janela) — é o único jeito de saber se a janela real é menor que 56 dias.
-  const [saleRows, primeiraVendaAgg, snapshotsDiarios] = await Promise.all([
+  const [saleRows, returnRows, primeiraVendaAgg, snapshotsDiarios] = await Promise.all([
     // findMany (não groupBy/_sum) de propósito: precisamos do saleDate de cada venda pra poder
     // descartar, por chave, as que aconteceram ANTES da última zerada com reabastecimento real
     // (ver ultimaZeradaByKey abaixo) — achado 2026-12-08, auditoria pós-fix: sem isso, uma venda
@@ -746,6 +758,17 @@ export async function getReplenishmentPorVendas(
     prisma.sale.findMany({
       where: { status: { not: "Cancelada" }, storeId: { in: storeIds }, cod: { in: cods }, saleDate: { gte: from, lte: to } },
       select: { storeId: true, cod: true, quantidade: true, saleDate: true },
+    }),
+    // Achado real na revisão completa de 2026-12-15: esta função nunca descontava devolução da
+    // venda usada pra medir ritmo — único cálculo de giro do projeto que não fazia isso (ver
+    // netByReturns em core.ts, e o mesmo desconto já aplicado em getStockAging logo abaixo,
+    // distribuicao-estoque.ts e compras-inteligencia.ts). Um SKU com devolução alta (defeito,
+    // tamanho errado) aparecia com mediaVendaSemanal inflada e podia disparar reposição de algo
+    // que, na prática, voltou boa parte pro estoque. Mesmo filtro/janela de saleRows acima, pra
+    // poder aplicar exatamente o mesmo corte de ultimaZeradaByKey no numerador da devolução.
+    prisma.return.findMany({
+      where: { status: { not: "Cancelada" }, storeId: { in: storeIds }, cod: { in: cods }, returnDate: { gte: from, lte: to } },
+      select: { storeId: true, cod: true, quantidade: true, returnDate: true },
     }),
     prisma.sale.groupBy({
       by: ["storeId", "cod"],
@@ -804,12 +827,26 @@ export async function getReplenishmentPorVendas(
   // reabastecimento real — mesmo corte que diasComDado já respeita, agora também no numerador.
   // Sem corte na chave (loja/cod sem nenhuma zerada relevante no histórico disponível): soma tudo
   // normalmente, igual sempre somou.
-  const vendasByKey = new Map<string, number>();
+  const vendasBrutasByKey = new Map<string, number>();
   for (const r of saleRows) {
     const key = `${r.storeId}::${r.cod}`;
     const corte = ultimaZeradaByKey.get(key);
     if (corte && r.saleDate <= corte) continue;
-    vendasByKey.set(key, (vendasByKey.get(key) ?? 0) + r.quantidade);
+    vendasBrutasByKey.set(key, (vendasBrutasByKey.get(key) ?? 0) + r.quantidade);
+  }
+  // Devolução líquida da venda (ver comentário na query acima) — MESMO corte de ultimaZeradaByKey
+  // aplicado na devolução: uma devolução de um ciclo anterior já descartado não deveria abater a
+  // venda do ciclo novo que está sendo medido agora.
+  const devolucaoByKey = new Map<string, number>();
+  for (const r of returnRows) {
+    const key = `${r.storeId}::${r.cod}`;
+    const corte = ultimaZeradaByKey.get(key);
+    if (corte && r.returnDate <= corte) continue;
+    devolucaoByKey.set(key, (devolucaoByKey.get(key) ?? 0) + r.quantidade);
+  }
+  const vendasByKey = new Map<string, number>();
+  for (const key of vendasBrutasByKey.keys()) {
+    vendasByKey.set(key, Math.max(0, (vendasBrutasByKey.get(key) ?? 0) - (devolucaoByKey.get(key) ?? 0)));
   }
 
   // Necessidade bruta por linha, SEM AINDA aplicar o teto do CD — o teto agora é compartilhado
@@ -822,6 +859,7 @@ export async function getReplenishmentPorVendas(
     const estoqueNaOrigem = cdStockByCod.get(s.cod) ?? 0;
     const key = `${s.storeId}::${s.cod}`;
     const vendasNoPeriodo = vendasByKey.get(key) ?? 0;
+    const devolucoesNoPeriodo = devolucaoByKey.get(key) ?? 0;
     // Dias reais de histórico disponível (nunca mais que a janela de 8 semanas, 0 quando nunca
     // vendeu) — mesmo padrão de getVendaMediaDiariaPorCod/compras-inteligencia.ts. diasComDado=0
     // guarda contra divisão por zero (mediaVendaSemanal cai pra 0, igual ao padrão já usado lá).
@@ -893,6 +931,10 @@ export async function getReplenishmentPorVendas(
       tamanho: s.tamanho,
       quantidadeDisponivel: s.quantidadeDisponivel,
       vendasNoPeriodo,
+      // Devoluções já descontadas de vendasNoPeriodo/mediaVendaSemanal (ver devolucaoByKey acima)
+      // — exposta à parte pra transparência: ajuda a entender por que um SKU com devolução alta
+      // não dispara reposição mesmo tendo saído "bastante" bruto do estoque.
+      devolucoesNoPeriodo,
       mediaVendaSemanal: Math.round(mediaVendaSemanal * 10) / 10,
       // Dias reais usados pra calcular mediaVendaSemanal — < JANELA_GIRO_DIAS sinaliza amostra
       // parcial (produto/coleção novo, ainda sem 8 semanas de histórico). Nunca escondido: UI usa
@@ -952,6 +994,7 @@ export async function getReplenishmentPorVendas(
         tamanho: l.tamanho,
         quantidadeDisponivel: l.quantidadeDisponivel,
         vendasNoPeriodo: l.vendasNoPeriodo,
+        devolucoesNoPeriodo: l.devolucoesNoPeriodo,
         mediaVendaSemanal: l.mediaVendaSemanal,
         diasComDado: l.diasComDado,
         semGiroNoPeriodo: l.semGiroNoPeriodo,

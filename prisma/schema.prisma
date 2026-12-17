@@ -626,6 +626,12 @@ model Sale {
   @@index([saleDate])
   @@index([tabelaPreco])
   @@index([colecao])
+  // Achado na revisão da Posição por Vendas (2026-12-15): getReplenishmentPorVendas
+  // (estoque.ts) e outras consultas por SKU (getStockAging, compras-inteligencia.ts) filtram
+  // "cod IN (...)" sem nenhum índice que cubra esse campo isoladamente — mesma classe de achado
+  // já documentada acima pra tabelaPreco/colecao (auditoria de 2026-10-05). Isolado, não composto,
+  // mesma razão: cobre o filtro por cod sozinho, sem apostar numa combinação específica.
+  @@index([cod])
 }
 
 model StockSnapshot {
@@ -753,6 +759,9 @@ model Return {
   @@index([tabelaPreco])
   @@index([status])
   @@index([vinculoSaleId])
+  // Mesmo motivo do índice em Sale.cod (ver lá) — a nova consulta de devolução líquida em
+  // getReplenishmentPorVendas (revisão de 2026-12-15) filtra "cod IN (...)" aqui também.
+  @@index([cod])
 }
 
 // Item "Tipo=Brinde" (vendaspdv/faturas) — antes era descartado no sync. Pedido do Rodrigo em
