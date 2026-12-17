@@ -334,11 +334,16 @@ export async function getTopClientes(
       if (cadastroPorCpf.length > 0) q = cadastroPorCpf[0].nome;
     }
   }
+  const sw = saleWhere(filters);
   const where: Prisma.SaleWhereInput = {
-    ...saleWhere(filters),
+    ...sw,
     clienteNome: q ? { contains: q, mode: "insensitive" } : { not: null },
     ...(vendedor ? { vendedor } : {}),
-    ...(canal !== "todos" ? { AND: [await canalWhere(canal)] } : {}),
+    // Fix 2026-12-08: AND literal abaixo SOBRESCREVIA (não fundia) o AND de marca/tabela que vem
+    // do spread de saleWhere() — mesma chave "AND" escrita 2x no objeto, a última vence (regra do
+    // JS). Capturar sw.AND antes e fundir os dois arrays evita perder a restrição de marca/tabela
+    // do vendedor sempre que canal !== "todos".
+    ...(canal !== "todos" ? { AND: [...((sw.AND as Prisma.SaleWhereInput[]) ?? []), await canalWhere(canal)] } : {}),
   };
   const [rows, pedidosRows, devolvidoPorCliente] = await Promise.all([
     prisma.sale.groupBy({
@@ -485,11 +490,14 @@ export async function getClientesCrmOverview(
   canal: Canal = "todos",
   vendedor?: string | null
 ): Promise<ClientesCrmOverview> {
+  const sw = saleWhere(filters);
   const where: Prisma.SaleWhereInput = {
-    ...saleWhere(filters),
+    ...sw,
     clienteNome: { not: null },
     ...(vendedor ? { vendedor } : {}),
-    ...(canal !== "todos" ? { AND: [await canalWhere(canal)] } : {}),
+    // Fix 2026-12-08 (mesmo bug de getTopClientes acima): funde o AND de marca/tabela do spread
+    // com o AND de canal em vez de deixar o literal sobrescrever o spread.
+    ...(canal !== "todos" ? { AND: [...((sw.AND as Prisma.SaleWhereInput[]) ?? []), await canalWhere(canal)] } : {}),
   };
 
   const [porPedido, devolvidoPorCliente] = await Promise.all([
@@ -630,11 +638,15 @@ async function computeClienteSegmentacao(
   vendedor?: string | null
 ): Promise<ClienteSegmentado[]> {
   const allTime: DashboardFilters = { ...filters, from: new Date(0), to: referenceDate };
+  const sw = saleWhere(allTime);
   const where: Prisma.SaleWhereInput = {
-    ...saleWhere(allTime),
+    ...sw,
     clienteNome: { not: null },
     ...(vendedor ? { vendedor } : {}),
-    ...(canal !== "todos" ? { AND: [await canalWhere(canal)] } : {}),
+    // Fix 2026-12-08 (mesmo bug de getTopClientes/getClientesCrmOverview): funde AND de marca/
+    // tabela do spread com o AND de canal. A tela clientes-segmentacao/page.tsx afirma na UI que
+    // marca/tabela "continuam aplicados" — antes desse fix isso era falso sempre que canal != "todos".
+    ...(canal !== "todos" ? { AND: [...((sw.AND as Prisma.SaleWhereInput[]) ?? []), await canalWhere(canal)] } : {}),
   };
   const rows = await prisma.sale.findMany({
     where,
@@ -934,10 +946,13 @@ export async function getClientesPrecoBehavior(
   filters: DashboardFilters,
   canal: Canal = "todos"
 ): Promise<Map<string, ClientePrecoBehavior>> {
+  const sw = saleWhere(filters);
   const where: Prisma.SaleWhereInput = {
-    ...saleWhere(filters),
+    ...sw,
     clienteNome: { not: null },
-    ...(canal !== "todos" ? { AND: [await canalWhere(canal)] } : {}),
+    // Fix 2026-12-08 (mesmo bug de getTopClientes): funde AND de marca/tabela do spread com o
+    // AND de canal em vez de sobrescrever.
+    ...(canal !== "todos" ? { AND: [...((sw.AND as Prisma.SaleWhereInput[]) ?? []), await canalWhere(canal)] } : {}),
   };
   const rows = await prisma.sale.groupBy({
     by: ["clienteNome", "tabelaPreco"],
@@ -976,11 +991,14 @@ export async function getClientesPorDimensao(
   limit = 20
 ) {
   if (keys.length === 0) return [];
+  const sw = saleWhere(filters);
   const where: Prisma.SaleWhereInput = {
-    ...saleWhere(filters),
+    ...sw,
     clienteNome: { not: null },
     ...(dimension === "produto" ? { produto: { in: keys } } : { grupo: { in: keys } }),
-    ...(canal !== "todos" ? { AND: [await canalWhere(canal)] } : {}),
+    // Fix 2026-12-08 (mesmo bug de getTopClientes): funde AND de marca/tabela do spread com o
+    // AND de canal em vez de sobrescrever.
+    ...(canal !== "todos" ? { AND: [...((sw.AND as Prisma.SaleWhereInput[]) ?? []), await canalWhere(canal)] } : {}),
   };
   const rows = await prisma.sale.groupBy({
     by: ["clienteNome"],
@@ -1062,10 +1080,13 @@ export async function getCrossSellPorDimensao(
   };
   if (keys.length === 0) return vazio;
 
+  const swBase = saleWhere(filters);
   const baseWhere: Prisma.SaleWhereInput = {
-    ...saleWhere(filters),
+    ...swBase,
     clienteNome: { not: null },
-    ...(canal !== "todos" ? { AND: [await canalWhere(canal)] } : {}),
+    // Fix 2026-12-08 (mesmo bug de getTopClientes): funde AND de marca/tabela do spread com o
+    // AND de canal em vez de sobrescrever.
+    ...(canal !== "todos" ? { AND: [...((swBase.AND as Prisma.SaleWhereInput[]) ?? []), await canalWhere(canal)] } : {}),
   };
 
   const compradoresRows = await prisma.sale.groupBy({
@@ -1880,11 +1901,14 @@ export async function getAniversariantesDoMes(filters: DashboardFilters, vendedo
 // marca/tabela/vendedor/canal continuam sendo respeitados normalmente, só data que vira all-time.
 async function computeAniversariantesDoMes(filters: DashboardFilters, vendedor: string | null | undefined, month: number, canal: Canal) {
   const allTime: DashboardFilters = { ...filters, from: new Date(0), to: new Date() };
+  const sw = saleWhere(allTime);
   const where: Prisma.SaleWhereInput = {
-    ...saleWhere(allTime),
+    ...sw,
     clienteNome: { not: null },
     ...(vendedor ? { vendedor } : {}),
-    ...(canal !== "todos" ? { AND: [await canalWhere(canal)] } : {}),
+    // Fix 2026-12-08 (mesmo bug de getTopClientes): funde AND de marca/tabela do spread com o
+    // AND de canal em vez de sobrescrever.
+    ...(canal !== "todos" ? { AND: [...((sw.AND as Prisma.SaleWhereInput[]) ?? []), await canalWhere(canal)] } : {}),
   };
   const clientesFiltrados = await prisma.sale.groupBy({ by: ["clienteNome"], where });
   const nomes = clientesFiltrados.map((r) => r.clienteNome).filter((n): n is string => n !== null);
@@ -1908,12 +1932,17 @@ export async function getClienteRetencaoPorMes(filters: DashboardFilters) {
   // não só a linha bater com "Tabela atacado" — não mistura com o varejo do site que passa pela
   // mesma loja física.
   const b2bWhere = await canalWhere("b2b");
+  // Fix 2026-12-08: as 2 chamadas abaixo tinham `AND: [b2bWhere]` literal sobrescrevendo o AND de
+  // marca/tabela que vem do spread de saleWhere(filters) (mesma chave "AND" 2x no objeto, a última
+  // escrita vence). Captura sw.AND antes do spread e funde os dois arrays.
+  const sw = saleWhere(filters);
+  const swAND = (sw.AND as Prisma.SaleWhereInput[]) ?? [];
   const [salesInPeriod, allTimeFirst] = await Promise.all([
     prisma.sale.findMany({
       where: {
-        ...saleWhere(filters),
+        ...sw,
         storeId: { in: storeIds },
-        AND: [b2bWhere],
+        AND: [...swAND, b2bWhere],
         clienteNome: { not: null },
       },
       select: { clienteNome: true, saleDate: true, dapicVendaId: true, storeId: true },
@@ -1921,9 +1950,9 @@ export async function getClienteRetencaoPorMes(filters: DashboardFilters) {
     prisma.sale.groupBy({
       by: ["clienteNome"],
       where: {
-        ...saleWhere(filters),
+        ...sw,
         storeId: { in: storeIds },
-        AND: [b2bWhere],
+        AND: [...swAND, b2bWhere],
         clienteNome: { not: null },
         saleDate: { lte: filters.to },
       },

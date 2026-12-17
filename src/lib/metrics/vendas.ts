@@ -1585,11 +1585,14 @@ export async function getDistribuicaoPedidos(
   vendedor?: string | null
 ): Promise<DistribuicaoPedidosItem[]> {
   const allTime: DashboardFilters = { ...filters, from: new Date(0), to: new Date() };
+  const sw = saleWhere(allTime);
   const where: Prisma.SaleWhereInput = {
-    ...saleWhere(allTime),
+    ...sw,
     clienteNome: { not: null },
     ...(vendedor ? { vendedor } : {}),
-    ...(canal !== "todos" ? { AND: [await canalWhere(canal)] } : {}),
+    // Fix 2026-12-08 (mesmo bug de getTopClientes em clientes.ts): funde AND de marca/tabela do
+    // spread com o AND de canal em vez de sobrescrever.
+    ...(canal !== "todos" ? { AND: [...((sw.AND as Prisma.SaleWhereInput[]) ?? []), await canalWhere(canal)] } : {}),
   };
   const rows = await prisma.sale.findMany({ where, select: { clienteNome: true, storeId: true, dapicVendaId: true } });
 

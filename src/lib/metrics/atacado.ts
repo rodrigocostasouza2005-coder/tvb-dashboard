@@ -159,10 +159,13 @@ export async function getAtacadoVendas(filters: DashboardFilters) {
   // e cai em tabelaPreco=null ficava subcontado aqui, justamente na aba que É sobre atacado).
   const b2bWhere = await canalWhere("b2b");
   const b2bClientes = [...(await getB2BClienteNomes())];
+  // Fix 2026-12-08: `AND: [b2bWhere]` literal sobrescrevia (não fundia) o AND de marca/tabela do
+  // spread de saleWhere() — mesma chave "AND" 2x no objeto, a última vence. Funde os dois arrays.
+  const sw = saleWhere(filters);
   const where: Prisma.SaleWhereInput = {
-    ...saleWhere(filters),
+    ...sw,
     storeId: { in: storeIds },
-    AND: [b2bWhere],
+    AND: [...((sw.AND as Prisma.SaleWhereInput[]) ?? []), b2bWhere],
   };
 
   const [agg, byMonthRaw, topGrupos] = await Promise.all([
@@ -232,11 +235,14 @@ export async function getAtacadoCidades(filters: DashboardFilters) {
   if (storeIds.length === 0) return { rows: [], totalCidades: 0, totalEstados: 0 };
 
   // Mesmo fix de getAtacadoVendas — cliente já classificado como atacado, não tabelaPreco direto.
+  // Fix 2026-12-08: funde AND de marca/tabela do spread com o AND de canal (mesma chave "AND" 2x
+  // no objeto sobrescrevia, nunca fundia).
+  const swCidades = saleWhere(filters);
   const where: Prisma.SaleWhereInput = {
-    ...saleWhere(filters),
+    ...swCidades,
     storeId: { in: storeIds },
     cidade: { not: null },
-    AND: [await canalWhere("b2b")],
+    AND: [...((swCidades.AND as Prisma.SaleWhereInput[]) ?? []), await canalWhere("b2b")],
   };
 
   // Mesmo fix de getAtacadoClientes (storeId+dapicVendaId no "by", não _count:{dapicVendaId} sem
@@ -283,10 +289,15 @@ export async function getAtacadoClientes(filters: DashboardFilters) {
   // tabelaPreco="Tabela atacado" direto — senão o cliente que negocia preço próprio (tabelaPreco
   // null nessas linhas) ficava com pedidos/receita subcontados aqui.
   const b2bWhere = await canalWhere("b2b");
+  // Fix 2026-12-08 (achado real desta auditoria, confirmado por execução): `AND: [b2bWhere]`
+  // literal sobrescrevia o AND de marca/tabela do spread de saleWhere() nas 2 queries abaixo —
+  // mesma chave "AND" 2x no objeto, a última vence. Funde os dois arrays nas duas.
+  const sw = saleWhere(filters);
+  const swAND = (sw.AND as Prisma.SaleWhereInput[]) ?? [];
   const where: Prisma.SaleWhereInput = {
-    ...saleWhere(filters),
+    ...sw,
     storeId: { in: storeIds },
-    AND: [b2bWhere],
+    AND: [...swAND, b2bWhere],
     clienteNome: { not: null },
   };
 
@@ -310,7 +321,7 @@ export async function getAtacadoClientes(filters: DashboardFilters) {
     }),
     prisma.sale.groupBy({
       by: ["clienteNome"],
-      where: { ...saleWhere(filters), storeId: { in: storeIds }, AND: [b2bWhere], saleDate: { lt: filters.from }, clienteNome: { not: null } },
+      where: { ...sw, storeId: { in: storeIds }, AND: [...swAND, b2bWhere], saleDate: { lt: filters.from }, clienteNome: { not: null } },
       _count: { id: true },
     }),
   ]);
@@ -460,11 +471,14 @@ export async function getAtacadoClienteEvolucao(
   // explícito nunca conta). Validado contra o dev: 14 linhas reais, R$ 2.780,39, de 4 clientes
   // diferentes misturadas nessa métrica de atacado antes do fix.
   const b2bWhere = await canalWhere("b2b");
+  // Fix 2026-12-08: `AND: [b2bWhere]` literal sobrescrevia o AND de marca/tabela do spread de
+  // saleWhere() — mesma chave "AND" 2x no objeto, a última vence. Funde os dois arrays.
+  const swEvolucao = saleWhere(rangeFilters);
   const where: Prisma.SaleWhereInput = {
-    ...saleWhere(rangeFilters),
+    ...swEvolucao,
     storeId: { in: siteAtacadoIds },
     clienteNome: { in: variantes },
-    AND: [b2bWhere],
+    AND: [...((swEvolucao.AND as Prisma.SaleWhereInput[]) ?? []), b2bWhere],
   };
   const sales = await prisma.sale.findMany({
     where,
