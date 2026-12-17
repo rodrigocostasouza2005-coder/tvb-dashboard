@@ -1,3 +1,4 @@
+import { cache } from "react";
 import { cookies } from "next/headers";
 import bcrypt from "bcryptjs";
 import { prisma } from "@/lib/prisma";
@@ -57,7 +58,14 @@ export type SessionUser = {
   canSeeFinancials: boolean;
 };
 
-export async function getSessionUser(): Promise<SessionUser | null> {
+// Auditoria de performance 2026-12-15 (navegação lenta no dashboard): getSessionUser() é chamada
+// de novo, independentemente, pelo layout E pelo page.tsx/actions.ts de praticamente toda rota
+// (70+ chamadores) — sem cache(), cada navegação disparava no mínimo 2 round-trips idênticos ao
+// Postgres (findUnique em Session + include User) pro MESMO sessionId, no MESMO request. cache()
+// (React, não Next.js data cache) deduplica chamadas com os mesmos argumentos dentro do mesmo
+// render pass do servidor — não sobrevive entre requests, não muda o dado retornado, só evita
+// repetir a query quando o resultado já foi buscado nesta mesma navegação.
+export const getSessionUser = cache(async (): Promise<SessionUser | null> => {
   const cookieStore = await cookies();
   const sessionId = cookieStore.get(SESSION_COOKIE)?.value;
   if (!sessionId) return null;
@@ -80,7 +88,7 @@ export async function getSessionUser(): Promise<SessionUser | null> {
     allowedTabelasPreco: session.user.allowedTabelasPreco,
     canSeeFinancials: session.user.canSeeFinancials,
   };
-}
+});
 
 // Vendedor selecionado na aba Sugestões de Contato (identificação simples, sem senha/login
 // próprio — ver VENDEDOR_COOKIE_NAME). O valor lido aqui é só o que está salvo no cookie; quem
