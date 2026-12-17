@@ -15,6 +15,7 @@ import {
   getVisaoAnaliticaMapaCompras,
   getHistoricoEstoquePorCanal,
   getContextoComercialMes,
+  getTamanhosPorGrupo,
 } from "@/lib/metrics";
 import { StatusComercialProduto, TipoCompraProduto } from "@prisma/client";
 import { getGrupoRestriction } from "@/lib/permissions";
@@ -33,6 +34,7 @@ import { IndicadoresComerciaisCompras } from "./planejamento-mensal/indicadores-
 import { ContextoComercialCompras } from "./planejamento-mensal/contexto-comercial-compras";
 import { PremissasDrawer } from "./premissas-drawer";
 import { DetalhamentoModal } from "./detalhamento-modal";
+import { ConsolidadoMapaComprasView } from "./consolidado/consolidado-mapa-compras";
 
 const BASE_PATH = "/dashboard/mapa-compras";
 
@@ -42,7 +44,7 @@ export default async function MapaComprasPage({ searchParams }: { searchParams: 
   requireTabAccess(user, user.role, "mapa-compras");
 
   const rawParams = await searchParams;
-  const aba = rawParams.aba === "planejamento" ? "planejamento" : "analitica";
+  const aba = rawParams.aba === "planejamento" ? "planejamento" : rawParams.aba === "consolidado" ? "consolidado" : "analitica";
   const grupoFiltro = toArray(rawParams.grupo);
   const colecaoFiltro = toArray(rawParams.colecao);
   const statusFiltro = toArray(rawParams.status).filter((s): s is StatusComercialProduto =>
@@ -165,6 +167,13 @@ export default async function MapaComprasPage({ searchParams }: { searchParams: 
           return getContextoComercialMes(Number(anoAtualStr), Number(mesAtualStr));
         })()
       : null;
+
+  // Aba "Consolidado" (pedido do Rodrigo, 2026-12-14) — só busca grupos+tamanhos disponíveis
+  // (listas leves, já cacheadas, ver getDistinctGrupos/getTamanhosPorGrupo em core.ts); o
+  // consolidado de verdade (grupo+tamanho escolhidos) é buscado à parte via Server Action
+  // (consolidado/actions.ts), nunca aqui no carregamento da página — essa aba não precisa de
+  // nenhum grupo pré-selecionado pra abrir.
+  const tamanhosPorGrupoConsolidado = aba === "consolidado" ? await getTamanhosPorGrupo() : null;
 
   function queryAtual(): Record<string, string | string[] | undefined> {
     return {
@@ -289,7 +298,7 @@ export default async function MapaComprasPage({ searchParams }: { searchParams: 
             produtoInicial={produtoInicial}
           />
         </>
-      ) : (
+      ) : aba === "planejamento" ? (
         <>
           <div className="mb-4 rounded-lg border border-[var(--border)] bg-[var(--surface-1)] p-3">
             <h2 className="mb-2 text-sm font-medium text-[var(--text-secondary)]">
@@ -328,7 +337,9 @@ export default async function MapaComprasPage({ searchParams }: { searchParams: 
 
           <MatrizCompras grupos={gruposMatriz} canEdit={canEdit} tamanhoPorProduto={tamanhoPorProduto} busca={busca} />
         </>
-      )}
+      ) : aba === "consolidado" && tamanhosPorGrupoConsolidado ? (
+        <ConsolidadoMapaComprasView grupos={distinctGrupos} tamanhosPorGrupo={tamanhosPorGrupoConsolidado} />
+      ) : null}
 
       {/* Achado na auditoria de layout (2026-11-28): esta seção (Verba sugerida/Priorização de
           orçamento, Fila de revisão & Alertas, Avaliação de decisões) ficava ANTES do conteúdo das
