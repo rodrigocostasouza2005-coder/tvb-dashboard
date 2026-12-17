@@ -13,6 +13,17 @@ import { FiltrosAlertas } from "./filtros-alertas";
 // estoque-minimo-manual/page.tsx, só filtrada pra CRÍTICO/ATENÇÃO. Propósito diferente da tela de
 // edição: esta é pra checagem rápida ("o que precisa de atenção hoje"), nunca pra ajustar número
 // — por isso é SÓ LEITURA, com link pra ir editar quando precisar.
+//
+// Restrita a Best Seller (pedido do Rodrigo, 2026-12-17) — mesmo padrão já usado em
+// estoque-minimo-manual/page.tsx (colecaoIn: ["BESTSELLER"], forçado aqui no servidor, nunca lido
+// de searchParams): EstoqueMinimoManual é UMA tabela só, escrita por 2 Server Actions diferentes
+// (atualizarEstoqueMinimoManualAction, usada em Planejamento/Reposição, e
+// atualizarEstoqueMinimoManualBestSellerAction, usada na aba Estoque Mínimo Manual — ver
+// classificacao-actions.ts) — não existe campo "fonte" na tabela pra distinguir uma da outra, e
+// não precisa existir: o filtro é feito aqui na LEITURA, por cima de qualquer linha, cobrindo as
+// duas fontes igual. getEstoqueMinimoManual(ComparacaoFiltro) continua genérica de propósito
+// (Planejamento de Estoque e a própria aba Estoque Mínimo Manual continuam chamando o mesmo motor
+// com seus próprios filtros) — não é tocada.
 export default async function EstoqueMinimoAlertasPage() {
   const user = await getSessionUser();
   if (!user) return null;
@@ -24,6 +35,7 @@ export default async function EstoqueMinimoAlertasPage() {
 
   const itens = await getEstoqueMinimoManual({
     grupoIn: grupoRestricao,
+    colecaoIn: ["BESTSELLER"],
     storeIdsPermitidas: allowedStores,
   });
 
@@ -51,10 +63,10 @@ export default async function EstoqueMinimoAlertasPage() {
     <div>
       <h1 className="mb-1 text-lg font-semibold">Estoque Mínimo</h1>
       <p className="mb-4 max-w-4xl text-sm text-[var(--text-secondary)]">
-        Alertas de estoque mínimo — só leitura. Mostra todo SKU da <strong>empresa toda</strong> (mínimo consolidado,
-        somando todas as lojas + CD/Site) que já cruzou o mínimo (Crítico) ou está perto dele (Atenção). Pra editar o
-        mínimo, use a aba <strong>Estoque Mínimo Manual</strong> — o link de cada card abaixo já leva pra lá com a
-        busca preenchida.
+        Alertas de estoque mínimo — só leitura. Mostra todo SKU <strong>Best Seller</strong> da{" "}
+        <strong>empresa toda</strong> (mínimo consolidado, somando todas as lojas + CD/Site) que já cruzou o mínimo
+        (Crítico) ou está perto dele (Atenção). Pra editar o mínimo, use a aba{" "}
+        <strong>Estoque Mínimo Manual</strong> — o link de cada card abaixo já leva pra lá com a busca preenchida.
       </p>
 
       <section className="mb-6 grid grid-cols-2 gap-3 sm:grid-cols-4">

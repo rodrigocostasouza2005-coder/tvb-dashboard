@@ -330,6 +330,89 @@ describe("getEstoqueMinimoManual (camada de dado, tudo mockado)", () => {
   });
 });
 
+// Aba Alertas de Estoque Mínimo (pedido do Rodrigo, 2026-12-17): a tela passou a filtrar só
+// Best Seller, cobrindo as DUAS fontes que escrevem na mesma tabela EstoqueMinimoManual —
+// atualizarEstoqueMinimoManualAction (Planejamento/Reposição, sem restrição) e
+// atualizarEstoqueMinimoManualBestSellerAction (aba Estoque Mínimo Manual, já restrita desde
+// 2026-12-03) — ver classificacao-actions.ts. Não existe campo "fonte" na tabela: as duas gravam
+// a mesma linha { cod, valor } por EstoqueMinimoManual.upsert, então pro dado o teste abaixo é
+// idêntico pras duas, só o nome do cod muda pra deixar claro qual fonte cada 1 representa. O
+// filtro em si (colecaoIn: ["BESTSELLER"]) é passado pela página (estoque-minimo-alertas/page.tsx)
+// pra dentro de ComparacaoFiltro, que getComparacaoCompleta já encaminha pra
+// latestStockSnapshots — getEstoqueMinimoManual continua 100% genérica (não filtra nada sozinha),
+// então o mock de getComparacaoCompleta aqui simula esse filtro real pra provar o pipeline
+// completo, exatamente como a página chama.
+describe("getEstoqueMinimoManual + colecaoIn BESTSELLER (filtro usado pela aba Alertas)", () => {
+  function mockComparacaoFiltrandoPorColecao(
+    variantes: { cod: string; produto: string; colecao: string | null; porLoja: VariantePorLoja[] }[]
+  ) {
+    getComparacaoCompleta.mockImplementation(async (filtro: { colecaoIn?: string[] } = {}) => {
+      const lista = filtro.colecaoIn
+        ? variantes.filter((v) => v.colecao != null && filtro.colecaoIn!.includes(v.colecao))
+        : variantes;
+      return {
+        variantes: lista.map((v) => variante(v)),
+        posicoes: {},
+        colunas: [],
+        gradePorProdutoPosicao: {},
+      };
+    });
+  }
+
+  it("(a) SKU Best Seller com mínimo definido via fonte Manual (Estoque Mínimo Manual) aparece", async () => {
+    estoqueMinimoManualFindMany.mockResolvedValue([{ cod: "BS-MANUAL-1", valor: 50 }]);
+    mockComparacaoFiltrandoPorColecao([
+      { cod: "BS-MANUAL-1", produto: "Camisa Best Seller", colecao: "BESTSELLER", porLoja: [loja({ estoqueAtual: 10 })] },
+    ]);
+
+    const { getEstoqueMinimoManual } = await import("../estoque-minimo-manual");
+    const itens = await getEstoqueMinimoManual({ colecaoIn: ["BESTSELLER"] });
+
+    expect(itens.map((i) => i.cod)).toEqual(["BS-MANUAL-1"]);
+    expect(itens[0].nivelAlerta).toBe("CRITICO"); // 10 < 50
+  });
+
+  it("(b) SKU Best Seller com mínimo definido via fonte Planejamento/Reposição aparece", async () => {
+    estoqueMinimoManualFindMany.mockResolvedValue([{ cod: "BS-REPOSICAO-1", valor: 20 }]);
+    mockComparacaoFiltrandoPorColecao([
+      { cod: "BS-REPOSICAO-1", produto: "Shorts Best Seller", colecao: "BESTSELLER", porLoja: [loja({ estoqueAtual: 30 })] },
+    ]);
+
+    const { getEstoqueMinimoManual } = await import("../estoque-minimo-manual");
+    const itens = await getEstoqueMinimoManual({ colecaoIn: ["BESTSELLER"] });
+
+    expect(itens.map((i) => i.cod)).toEqual(["BS-REPOSICAO-1"]);
+    expect(itens[0].nivelAlerta).toBe("NORMAL"); // 30 >= 20
+  });
+
+  it("(c) SKU NÃO Best Seller com mínimo definido (de qualquer fonte) NÃO aparece quando o filtro é colecaoIn=BESTSELLER", async () => {
+    estoqueMinimoManualFindMany.mockResolvedValue([
+      { cod: "BS-1", valor: 50 },
+      { cod: "DROP-1", valor: 50 },
+    ]);
+    mockComparacaoFiltrandoPorColecao([
+      { cod: "BS-1", produto: "Camisa Best Seller", colecao: "BESTSELLER", porLoja: [loja({ estoqueAtual: 10 })] },
+      { cod: "DROP-1", produto: "Camisa Drop", colecao: "Drop Verão 26", porLoja: [loja({ estoqueAtual: 10 })] },
+    ]);
+
+    const { getEstoqueMinimoManual } = await import("../estoque-minimo-manual");
+    const itens = await getEstoqueMinimoManual({ colecaoIn: ["BESTSELLER"] });
+
+    expect(itens.map((i) => i.cod)).toEqual(["BS-1"]);
+  });
+
+  it("sem o filtro (outras telas, ex. Planejamento de Estoque), continua trazendo QUALQUER coleção", async () => {
+    estoqueMinimoManualFindMany.mockResolvedValue([{ cod: "DROP-1", valor: 50 }]);
+    mockComparacaoFiltrandoPorColecao([
+      { cod: "DROP-1", produto: "Camisa Drop", colecao: "Drop Verão 26", porLoja: [loja({ estoqueAtual: 10 })] },
+    ]);
+
+    const { getEstoqueMinimoManual } = await import("../estoque-minimo-manual");
+    const itens = await getEstoqueMinimoManual(); // sem colecaoIn
+    expect(itens.map((i) => i.cod)).toEqual(["DROP-1"]);
+  });
+});
+
 describe("atualizarEstoqueMinimoManual", () => {
   it("cria registro novo (primeira definição) e grava histórico com valorAnterior null", async () => {
     estoqueMinimoManualFindUnique.mockResolvedValue(null);
