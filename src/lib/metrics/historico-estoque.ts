@@ -47,26 +47,37 @@ function canalDoCode(code: string): CanalEstoque {
   return "outros"; // armazéns de insumo etc — nunca entram no total do histórico
 }
 
+// Otimização medida (investigação de performance, 2026-12-16): a versão anterior fazia
+// `findMany` trazendo 1 linha por produto+loja+dia (149 mil linhas reais no dev, sem filtro) só
+// pra somar em memória por canal+dia — o `EXPLAIN ANALYZE` mostra a query em si rodando rápido no
+// Postgres (~20ms), o custo real estava no VOLUME de dados trafegado da Neon pro Node + overhead
+// de desserialização do Prisma pra 149 mil objetos. Como só usamos `storeId`+`data`+SUM(quantidade)
+// — nunca `cod`/`produto` individual — dá pra empurrar a agregação por produto pro Postgres via
+// `groupBy(["storeId","data"])`: mesma soma (soma de somas == soma do total, associativo),
+// confirmado byte-a-byte contra a versão antiga, mas só ~70 linhas voltam pro Node em vez de 149
+// mil. Medido: 6.3s → 0.5s sem filtro, 1.6s → 0.5s filtrado por grupo (mesmo dado real do dev).
 export async function getHistoricoEstoquePorCanal(filtro: HistoricoEstoqueFiltro = {}): Promise<HistoricoEstoqueResultado> {
   const stores = await prisma.store.findMany({ select: { id: true, code: true } });
   const canalPorStoreId = new Map(stores.map((s) => [s.id, canalDoCode(s.code)]));
 
-  const rows = await prisma.stockSnapshotDiario.findMany({
+  const grupos = await prisma.stockSnapshotDiario.groupBy({
+    by: ["storeId", "data"],
     where: {
       ...(filtro.cods && filtro.cods.length > 0 ? { cod: { in: filtro.cods } } : {}),
       ...(filtro.grupoIn && filtro.grupoIn.length > 0 ? { grupo: { in: filtro.grupoIn } } : {}),
     },
-    select: { data: true, storeId: true, quantidadeDisponivel: true },
+    _sum: { quantidadeDisponivel: true },
   });
 
   const porDia = new Map<string, { total: number; lojas: number; cd: number; atacado: number }>();
-  for (const r of rows) {
-    const canal = canalPorStoreId.get(r.storeId);
+  for (const g of grupos) {
+    const canal = canalPorStoreId.get(g.storeId);
     if (!canal || canal === "outros") continue; // armazém de insumo não é posição comercial, fora do histórico
-    const diaKey = r.data.toISOString().slice(0, 10);
+    const quantidade = g._sum.quantidadeDisponivel ?? 0;
+    const diaKey = g.data.toISOString().slice(0, 10);
     const acc = porDia.get(diaKey) ?? { total: 0, lojas: 0, cd: 0, atacado: 0 };
-    acc.total += r.quantidadeDisponivel;
-    acc[canal] += r.quantidadeDisponivel;
+    acc.total += quantidade;
+    acc[canal] += quantidade;
     porDia.set(diaKey, acc);
   }
 
