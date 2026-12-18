@@ -1,7 +1,8 @@
 "use client";
 
+import { useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { BarChart, Bar, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from "recharts";
+import { BarChart, Bar, Cell, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from "recharts";
 import { TipoCompraProduto } from "@prisma/client";
 import { MiniStatTile } from "../../stat-tile";
 import type { ProdutoMatriz } from "../matriz-helpers";
@@ -61,6 +62,25 @@ export function ProdutoDetalhePanel({
 }) {
   const searchParams = useSearchParams();
 
+  // Tamanho em destaque dentro da grade (pedido do Rodrigo, 2026-12-16): além do gráfico com
+  // todos os tamanhos juntos, um seletor de 1 clique isola a combinação produto+tamanho exata.
+  // Deliberadamente NÃO sincronizado na URL (diferente de grupo/produto): é um estado de foco
+  // transitório sobre uma seleção que já está na URL, não uma "página" que faça sentido
+  // compartilhar/favoritar sozinha — manter fora da URL evita mais um parâmetro pra orquestrar
+  // junto do histórico pushState (ver comentário em mapa-estoque-demanda.tsx) sem ganho real de
+  // navegação. Reseta sempre que o produto selecionado muda, pra nunca carregar tamanho de um
+  // produto anterior "herdado" silenciosamente pro produto novo.
+  // Reset ajustado DURANTE o render (padrão oficial do React pra "resetar estado quando uma prop
+  // muda", sem useEffect) — evita o round-trip extra de um efeito disparando outro setState depois
+  // do commit (cascading render), que o eslint-plugin-react-hooks já reclama no projeto.
+  const [tamanhoSelecionado, setTamanhoSelecionado] = useState<string | null>(null);
+  const chaveProdutoAtual = selecionado ? `${selecionado.grupo}::${selecionado.produto.produto}` : null;
+  const [chaveProdutoAnterior, setChaveProdutoAnterior] = useState(chaveProdutoAtual);
+  if (chaveProdutoAtual !== chaveProdutoAnterior) {
+    setChaveProdutoAnterior(chaveProdutoAtual);
+    setTamanhoSelecionado(null);
+  }
+
   if (!selecionado) {
     return (
       <div className="flex h-full min-h-[200px] items-center justify-center rounded-lg border border-dashed border-[var(--border)] p-6 text-center text-xs text-[var(--text-muted)]">
@@ -94,6 +114,11 @@ export function ProdutoDetalhePanel({
     "Vendido no período": t.vendido,
     ...(compraSugeridaPorTamanho ? { "Compra sugerida (estimada)": compraSugeridaPorTamanho.get(t.tamanho) ?? 0 } : {}),
   }));
+  // Linha da grade correspondente ao tamanho em destaque (se houver) — mesmos dados de
+  // `tamanhos`/`compraSugeridaPorTamanho` já usados no gráfico abaixo, nenhuma query nova.
+  const linhaTamanhoSelecionado = tamanhoSelecionado ? (tamanhos.find((t) => t.tamanho === tamanhoSelecionado) ?? null) : null;
+  const compraSugeridaTamanhoSelecionado =
+    linhaTamanhoSelecionado && compraSugeridaPorTamanho ? (compraSugeridaPorTamanho.get(linhaTamanhoSelecionado.tamanho) ?? 0) : null;
   const dadoDemanda = produto.meses.map((m) => ({
     mes: formatMes(m.mes),
     "Vendas (líquido)": m.tipo === "realizado" ? m.vendas : null,
@@ -144,19 +169,78 @@ export function ProdutoDetalhePanel({
         {dadoGrade.length === 0 ? (
           <p className="text-xs text-[var(--text-muted)]">Sem detalhe por tamanho disponível para este produto.</p>
         ) : (
-          <ResponsiveContainer width="100%" height={Math.max(120, dadoGrade.length * 28)}>
-            <BarChart data={dadoGrade} layout="vertical" margin={{ top: 4, right: 8, left: 0, bottom: 4 }}>
-              <CartesianGrid strokeDasharray="3 3" stroke="var(--gridline)" horizontal={false} />
-              <XAxis type="number" tick={{ fill: "var(--text-muted)", fontSize: 10 }} axisLine={false} tickLine={false} />
-              <YAxis type="category" dataKey="tamanho" tick={{ fill: "var(--text-muted)", fontSize: 10 }} axisLine={false} tickLine={false} width={32} />
-              <Tooltip contentStyle={{ background: "var(--surface-1)", border: "1px solid var(--border)", borderRadius: 8, fontSize: 12 }} />
-              <Bar dataKey="Estoque atual" fill="var(--series-1)" radius={[0, 2, 2, 0]} maxBarSize={14} />
-              <Bar dataKey="Vendido no período" fill="var(--text-muted)" radius={[0, 2, 2, 0]} maxBarSize={14} />
-              {compraSugeridaPorTamanho && (
-                <Bar dataKey="Compra sugerida (estimada)" fill="var(--status-warning)" radius={[0, 2, 2, 0]} maxBarSize={14} />
-              )}
-            </BarChart>
-          </ResponsiveContainer>
+          <>
+            {/* Seletor de tamanho (chips, 1 clique) — clicar de novo no mesmo chip desseleciona e
+                volta pra visão geral. Mesmo padrão visual de "selecionado" já usado nos cards de
+                produto em seletor-produto-compacto.tsx (borda + fundo tingido em var(--series-1)). */}
+            <div className="mb-2 flex flex-wrap gap-1.5" role="group" aria-label="Selecionar tamanho">
+              {tamanhos.map((t) => {
+                const ativo = t.tamanho === tamanhoSelecionado;
+                return (
+                  <button
+                    key={t.tamanho}
+                    type="button"
+                    aria-pressed={ativo}
+                    onClick={() => setTamanhoSelecionado(ativo ? null : t.tamanho)}
+                    className="rounded-md border px-2 py-1 text-xs font-medium transition-colors"
+                    style={{
+                      borderColor: ativo ? "var(--series-1)" : "var(--gridline)",
+                      backgroundColor: ativo ? "color-mix(in srgb, var(--series-1) 12%, transparent)" : "var(--page-plane)",
+                      color: ativo ? "var(--series-1)" : "var(--text-secondary)",
+                    }}
+                  >
+                    {t.tamanho}
+                  </button>
+                );
+              })}
+            </div>
+
+            {linhaTamanhoSelecionado && (
+              <div
+                className="mb-2 rounded-md border p-2.5"
+                style={{ borderColor: "color-mix(in srgb, var(--series-1) 30%, var(--border))", backgroundColor: "color-mix(in srgb, var(--series-1) 6%, transparent)" }}
+              >
+                <p className="mb-1.5 text-[11px] font-medium text-[var(--text-secondary)]">
+                  Tamanho <span className="font-semibold text-[var(--series-1)]">{linhaTamanhoSelecionado.tamanho}</span> — só esta combinação produto+tamanho
+                </p>
+                <div className="grid grid-cols-3 gap-2">
+                  <MiniStatTile label="Estoque atual" value={linhaTamanhoSelecionado.estoque.toLocaleString("pt-BR")} />
+                  <MiniStatTile label="Vendido no período" value={linhaTamanhoSelecionado.vendido.toLocaleString("pt-BR")} />
+                  <MiniStatTile
+                    label="Compra sugerida (estimada)"
+                    value={compraSugeridaTamanhoSelecionado != null ? compraSugeridaTamanhoSelecionado.toLocaleString("pt-BR") : "—"}
+                    tone={compraSugeridaTamanhoSelecionado != null && compraSugeridaTamanhoSelecionado > 0 ? "warning" : "default"}
+                  />
+                </div>
+              </div>
+            )}
+
+            <ResponsiveContainer width="100%" height={Math.max(120, dadoGrade.length * 28)}>
+              <BarChart data={dadoGrade} layout="vertical" margin={{ top: 4, right: 8, left: 0, bottom: 4 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke="var(--gridline)" horizontal={false} />
+                <XAxis type="number" tick={{ fill: "var(--text-muted)", fontSize: 10 }} axisLine={false} tickLine={false} />
+                <YAxis type="category" dataKey="tamanho" tick={{ fill: "var(--text-muted)", fontSize: 10 }} axisLine={false} tickLine={false} width={32} />
+                <Tooltip contentStyle={{ background: "var(--surface-1)", border: "1px solid var(--border)", borderRadius: 8, fontSize: 12 }} />
+                <Bar dataKey="Estoque atual" fill="var(--series-1)" radius={[0, 2, 2, 0]} maxBarSize={14}>
+                  {dadoGrade.map((d) => (
+                    <Cell key={d.tamanho} fillOpacity={!tamanhoSelecionado || d.tamanho === tamanhoSelecionado ? 1 : 0.25} />
+                  ))}
+                </Bar>
+                <Bar dataKey="Vendido no período" fill="var(--text-muted)" radius={[0, 2, 2, 0]} maxBarSize={14}>
+                  {dadoGrade.map((d) => (
+                    <Cell key={d.tamanho} fillOpacity={!tamanhoSelecionado || d.tamanho === tamanhoSelecionado ? 1 : 0.25} />
+                  ))}
+                </Bar>
+                {compraSugeridaPorTamanho && (
+                  <Bar dataKey="Compra sugerida (estimada)" fill="var(--status-warning)" radius={[0, 2, 2, 0]} maxBarSize={14}>
+                    {dadoGrade.map((d) => (
+                      <Cell key={d.tamanho} fillOpacity={!tamanhoSelecionado || d.tamanho === tamanhoSelecionado ? 1 : 0.25} />
+                    ))}
+                  </Bar>
+                )}
+              </BarChart>
+            </ResponsiveContainer>
+          </>
         )}
         {r && r.quantidadeSugerida > 0 && !compraSugeridaPorTamanho && (
           <p className="mt-1 text-[10px] text-[var(--text-muted)]">

@@ -106,6 +106,28 @@ export async function getVisaoAnaliticaMapaCompras(filtro: VisaoAnaliticaFiltro 
   // Classificação manual via getClassificacaoPorCods (compras-inteligencia.ts) — ClassificacaoProduto
   // é por produto+cor desde 2026-11-19/23 (sem `cod`), essa função resolve a cor real de cada cod
   // por fora e devolve um Map<cod, ClassificacaoProduto>, mesma fonte usada em distribuicao-estoque.ts.
+  //
+  // DIAGNÓSTICO DE PERFORMANCE (investigação 2026-12-16, ~9.7s no dev sem filtro nenhum, cods ≈
+  // universo inteiro de 2900 cods): já é a parte mais cara desta função, e a causa raiz está DENTRO
+  // de getClassificacaoPorCods → resolverProdutoCorPorCod (compras-inteligencia.ts), não aqui.
+  // Medido com EXPLAIN ANALYZE + tempo real (ver tmp-explain-distinct.mjs/tmp-explain-distinct2.mjs
+  // descartados após a investigação): o Postgres resolve cada query em ~20-40ms (Seq Scan + Sort
+  // pra DISTINCT ON), mas o round-trip real via Prisma fica em 700ms-2s PRA CADA UMA das 2 queries
+  // internas (`sale.findMany({distinct:["cod"]})` e `stockSnapshot.findMany({distinct:["cod"]})`),
+  // porque o Prisma gera `cod IN ($2,$3,...,$2911)` — um bind parameter POR cod — em vez de
+  // `cod = ANY($1::text[])` (1 parâmetro array só). Comparação direta, mesmo resultado byte-a-byte,
+  // mesmas 2 queries reescritas com $queryRaw + ANY(array): ~200ms cada (3-5x mais rápido),
+  // consistente em múltiplas rodadas. As duas queries locais deste arquivo (`sale.groupBy`/
+  // `return.groupBy` logo abaixo) têm o MESMO padrão IN-list, mas o ganho medido trocando por
+  // ANY() foi só ~10-20ms (ruído) — não valeu a pena a complexidade de SQL cru só aqui.
+  //
+  // NÃO implementado: o fix real (trocar IN-list por ANY(array) dentro de resolverProdutoCorPorCod/
+  // resolverCodsPorProdutoCor) exigiria mexer numa função COMPARTILHADA usada por
+  // distribuicao-estoque.ts, estoque-minimo-manual.ts e planejamento-distribuicao.ts além daqui —
+  // mudar a forma da query sem mudar o resultado é mecânico (WHERE IN (lista) e WHERE = ANY(array)
+  // são semanticamente idênticos no Postgres), mas validar as 3 outras chamadas está fora do
+  // escopo autorizado desta missão (só Partes 1 e 2 declaradas). Recomendação pro Rodrigo: um PR
+  // dedicado só pra essa troca em compras-inteligencia.ts, com regressão completa dos 4 callers.
   const [classificacoesManuais, metasRows, vendasRows, devolucaoRows] = await Promise.all([
     getClassificacaoPorCods(cods),
     prisma.coberturaMeta.findMany(),
