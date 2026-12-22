@@ -46,6 +46,54 @@ function parseDataModificacaoDapicSegura(raw: string | null | undefined, faturaI
   }
 }
 
+// Fase 1 do cache de reconciliação de faturas (2026-12-22, autorizada pelo Rodrigo depois do
+// incidente de 6 dias travado + validação em produção do circuit breaker de orçamento — ver
+// setDapicDeadline, dapic.ts). A Fase 0 (2026-12-11) só CAPTURAVA dataModificacaoDapic; esta fase
+// USA esse dado pra pular as 2 chamadas caras (fetchFaturaProdutos + fetchFaturaDetalhe) de
+// syncFaturas quando a fatura comprovadamente não mudou desde a última vez — são essas 2 chamadas
+// por fatura, multiplicadas por centenas de faturas na janela de reconciliação de 7 dias, que
+// martelam o rate-limit da DAPIC em cd-atacado toda sincronização, mesmo pra fatura que não mudou
+// nada.
+//
+// Mescla o dataModificacaoDapic já gravado (pode vir de Sale OU Gift — mesma fatura pode ter os
+// dois) numa única fonte de verdade por fatura. Se os valores discordarem entre si (não deveria
+// acontecer — é replicado igual em cada linha/item da mesma fatura — mas dado real já surpreendeu
+// antes), marca como "ambigua": nunca pula, sempre busca de novo. Conservador de propósito, dado
+// financeiro real nunca é aproximado.
+type ValorCacheDataModificacao = Date | null | "ambigua";
+
+function mesclarCacheDataModificacao(
+  linhas: { dapicVendaId: number; dataModificacaoDapic: Date | null }[]
+): Map<number, ValorCacheDataModificacao> {
+  const cache = new Map<number, ValorCacheDataModificacao>();
+  for (const linha of linhas) {
+    const atual = cache.get(linha.dapicVendaId);
+    if (atual === undefined) {
+      cache.set(linha.dapicVendaId, linha.dataModificacaoDapic);
+      continue;
+    }
+    if (atual === "ambigua") continue;
+    const mesmoValor =
+      (atual === null && linha.dataModificacaoDapic === null) ||
+      (atual !== null && linha.dataModificacaoDapic !== null && atual.getTime() === linha.dataModificacaoDapic.getTime());
+    if (!mesmoValor) cache.set(linha.dapicVendaId, "ambigua");
+  }
+  return cache;
+}
+
+// Regra de skip: só pula quando os dois valores (o já gravado e o da listagem de agora) são
+// conhecidos (não-null, não ambíguo) E idênticos. Qualquer outro caso — nunca visto antes, valor
+// gravado null, valor atual null/inválido, valores diferentes, ou ambíguo entre Sale/Gift —
+// busca de novo, igual ao comportamento de antes da Fase 1. Sem meio-termo: é exatidão ou busca.
+function podeReaproveitarCacheDeFatura(
+  dataGravada: ValorCacheDataModificacao | undefined,
+  dataAtual: Date | null
+): boolean {
+  if (dataGravada === undefined || dataGravada === "ambigua" || dataGravada === null) return false;
+  if (dataAtual === null) return false;
+  return dataGravada.getTime() === dataAtual.getTime();
+}
+
 // Carrega o índice de ClienteCadastro 1x por chamada de syncVendas/syncFaturas (não 1x por
 // venda) — ver cliente-cadastro-link.ts pro porquê do índice O(1) em vez de escanear a tabela
 // inteira (26k+ linhas) item a item. Resolve Sale.clienteCadastroId/clienteCadastroMatchConfianca
@@ -780,6 +828,55 @@ export async function syncFaturas(
   const faturas = [...faturasPorId.values()];
 
   const faturasFechadas = faturas.filter((f) => f.Status === "Fechado" && f.DataFechamento);
+
+  // Fase 0 de instrumentação (ver comentário em parseDataModificacaoDapicSegura acima) — calculado
+  // 1x aqui (não mais dentro do loop de baixo) porque a Fase 1 (cache, logo abaixo) precisa do
+  // valor ANTES de decidir se busca produtos/detalhe de novo ou reaproveita o que já está gravado.
+  const dataModificacaoPorFatura = new Map(
+    faturasFechadas.map((f) => [f.Id, parseDataModificacaoDapicSegura(f.DataModificacao, f.Id)])
+  );
+
+  // Fase 1 do cache de reconciliação (ver comentário em podeReaproveitarCacheDeFatura acima) —
+  // 1 query batched em Sale e 1 em Gift (nunca N+1), pelas MESMAS lojas possíveis que o resto da
+  // função usa pra fatura de tabela atacado (storeId ou atacadoStoreId — uma fatura paga em
+  // tabela atacado é gravada sob atacadoStoreId, ver resolução de tabelaPreco mais abaixo; sem
+  // incluir os dois, essas faturas nunca bateriam no cache e sempre buscariam de novo — não é bug,
+  // só perde a otimização pra esse subconjunto).
+  const storeIdsPossiveisParaCache = atacadoStoreId ? [storeId, atacadoStoreId] : [storeId];
+  const faturaIdsFechadas = faturasFechadas.map((f) => f.Id);
+  const [salesCacheRows, giftsCacheRows] =
+    faturaIdsFechadas.length === 0
+      ? [[], []]
+      : await Promise.all([
+          prisma.sale.findMany({
+            where: { storeId: { in: storeIdsPossiveisParaCache }, dapicVendaId: { in: faturaIdsFechadas } },
+            select: { dapicVendaId: true, dataModificacaoDapic: true },
+          }),
+          prisma.gift.findMany({
+            where: { storeId: { in: storeIdsPossiveisParaCache }, dapicVendaId: { in: faturaIdsFechadas } },
+            select: { dapicVendaId: true, dataModificacaoDapic: true },
+          }),
+        ]);
+  const cacheDataModificacao = mesclarCacheDataModificacao([...salesCacheRows, ...giftsCacheRows]);
+
+  const faturasParaBuscar: typeof faturasFechadas = [];
+  const faturasPuladasViaCache: typeof faturasFechadas = [];
+  for (const fatura of faturasFechadas) {
+    const dataAtual = dataModificacaoPorFatura.get(fatura.Id) ?? null;
+    const dataGravada = cacheDataModificacao.get(fatura.Id);
+    if (podeReaproveitarCacheDeFatura(dataGravada, dataAtual)) {
+      faturasPuladasViaCache.push(fatura);
+    } else {
+      faturasParaBuscar.push(fatura);
+    }
+  }
+  // Telemetria da Fase 1 — primeira medição real da taxa de acerto do cache em produção (a Fase 0
+  // só instrumentou, nunca deu pra medir "quanto isso economizaria" de verdade, ver
+  // project_investigacao_cache_dapic_faturas_fase0_20261211 na memória).
+  console.log(
+    `[syncFaturas] ${client.label}: ${faturasPuladasViaCache.length} fatura(s) pulada(s) via cache (DataModificacao inalterada), ${faturasParaBuscar.length} buscada(s) de novo (de ${faturasFechadas.length} fechada(s) na janela)`
+  );
+
   // Achado em 2026-11-26 (incidente real: sync preso 15h+, lock reaberto a cada 6min sem nunca
   // completar — timeout de 300s da Vercel). Causa raiz: este loop buscava produtos+detalhe de
   // CADA fatura sequencialmente (2 chamadas de rede, 1 await por vez). Desde o PR #121 (2026-11-24)
@@ -788,6 +885,10 @@ export async function syncFaturas(
   // milhares de faturas por chamada de sync, nunca teve concorrência. Mesmo padrão de
   // mapWithConcurrency já usado em syncVendas (ver tabelaPrecoRealPorVenda acima) pra resolver
   // exatamente esse tipo de gargalo — aqui nunca tinha sido aplicado.
+  //
+  // Só pra faturasParaBuscar (Fase 1, 2026-12-22) — faturasPuladasViaCache já tem dado correto no
+  // banco de uma sync anterior, buscar produtos/detalhe de novo seria desperdiçar exatamente as 2
+  // chamadas caras que essa fase existe pra evitar.
   const dadosPorFatura = new Map<number, { produtos: Awaited<ReturnType<typeof client.fetchFaturaProdutos>>; detalhe: Awaited<ReturnType<typeof client.fetchFaturaDetalhe>> | null }>();
   // Concorrência 16 (2026-11-26, pós-incidente): 8 ainda deixava a margem curta (~275s de 300s)
   // sob volume pós-Black Friday. O client DAPIC já tem retry/backoff pra 429 (ver
@@ -802,7 +903,7 @@ export async function syncFaturas(
   // acima) — 6 é um meio-termo entre não reintroduzir o gargalo de 2026-11-26 (que motivou subir
   // de 8 pra 16) e não martelar o rate limit como 16 fazia. Ajustar de novo com dado real se
   // ainda estourar.
-  await mapWithConcurrency(faturasFechadas, 6, async (fatura) => {
+  await mapWithConcurrency(faturasParaBuscar, 6, async (fatura) => {
     const [produtos, detalhe] = await Promise.all([
       client.fetchFaturaProdutos(fatura.Id),
       // Tabela de preço REAL da fatura inteira (ver parseTabelaPrecosLabel, dapic.ts) — se a
@@ -815,7 +916,7 @@ export async function syncFaturas(
 
   const saleData: Prisma.SaleCreateManyInput[] = [];
   const giftData: Prisma.GiftCreateManyInput[] = [];
-  for (const fatura of faturasFechadas) {
+  for (const fatura of faturasParaBuscar) {
     const saleDate = parseDapicDateTime(fatura.DataFechamento!);
     const { produtos, detalhe } = dadosPorFatura.get(fatura.Id)!;
     const tabelaPrecoReal = parseTabelaPrecosLabel(detalhe?.TabelaPrecos);
@@ -832,8 +933,9 @@ export async function syncFaturas(
     );
     // Fase 0 de instrumentação (ver comentário em parseDataModificacaoDapicSegura acima) — 1 valor
     // por fatura, igual aos demais campos fatura-level (clienteNome, cidade, estado) já replicados
-    // em cada item/linha.
-    const dataModificacaoDapic = parseDataModificacaoDapicSegura(fatura.DataModificacao, fatura.Id);
+    // em cada item/linha. Reaproveita o valor já calculado acima (não recalcula — evitaria logar o
+    // mesmo aviso 2x pra fatura sem DataModificacao/com valor inválido).
+    const dataModificacaoDapic = dataModificacaoPorFatura.get(fatura.Id) ?? null;
 
     produtos.forEach((item, pos) => {
       const itemIndex = itemIndexes[pos];

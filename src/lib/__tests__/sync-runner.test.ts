@@ -1967,6 +1967,219 @@ describe("Fase 0 — instrumentação passiva de DataModificacao (Sale/Gift.data
   });
 });
 
+// Fase 1 do cache de reconciliação de faturas (2026-12-22, autorizada pelo Rodrigo depois do
+// incidente de 6 dias travado + validação em produção do circuit breaker — ver dapic.ts). Usa o
+// dataModificacaoDapic que a Fase 0 (acima) já captura pra pular fetchFaturaProdutos/
+// fetchFaturaDetalhe (as 2 chamadas caras que martelam o rate-limit da DAPIC) quando a fatura
+// comprovadamente não mudou desde a última vez.
+describe("Fase 1 — cache de reconciliação de faturas (pula fetchFaturaProdutos/fetchFaturaDetalhe quando DataModificacao não mudou)", () => {
+  function produtoVendaFixture(idGradeProduto: number): import("@/lib/connectors/dapic").DapicFaturaProduto {
+    return {
+      IdProduto: idGradeProduto,
+      Grupo: "Camisetas",
+      Marca: null,
+      Colecao: null,
+      Id: idGradeProduto,
+      IdGradeProduto: idGradeProduto,
+      Produto: "REF123 - Ultra Light Treko",
+      Cor: "Preto",
+      Tamanho: "40",
+      Tipo: "Venda",
+      Quantidade: 1,
+      Valores: { ValorUnitario: 269.1, ValorTotal: 269.1, ValorDesconto: 0, ValorAcrescimo: 0, ValorFrete: 0 },
+    };
+  }
+
+  function produtoBrindeFixture(idGradeProduto: number): import("@/lib/connectors/dapic").DapicFaturaProduto {
+    return { ...produtoVendaFixture(idGradeProduto), Tipo: "Brinde" };
+  }
+
+  function faturaFixture(id: number, dataModificacao: string | null): import("@/lib/connectors/dapic").DapicFatura {
+    return {
+      Status: "Fechado",
+      Id: id,
+      Codigo: `F${id}`,
+      CodigoExterno: null,
+      DataCadastro: "2026-12-10T10:00:00",
+      DataEmissao: "2026-12-10T10:00:00",
+      DataFechamento: "2026-12-14T10:00:00",
+      DataModificacao: dataModificacao as unknown as string,
+      IdCliente: 999,
+      Cliente: "Felipe Haddad",
+      ClienteFantasia: null,
+      ValorLiquido: 269.1,
+      Cidade: null,
+      Estado: null,
+      Empresa: "Site",
+    };
+  }
+
+  // saleFindMany é chamado 2x dentro de 1 syncFaturas com fatura nova: 1x pelo cache-check da
+  // Fase 1 (select inclui dataModificacaoDapic) e 1x por upsertSalesComVendedorAtualizavel (select
+  // inclui vendedor, pra "vendedor antigo") — distingue pelo select pra nunca misturar as duas
+  // respostas (sem isso, um mock único serviria errado pra uma das duas chamadas).
+  function mockSaleCache(cacheRows: { dapicVendaId: number; dataModificacaoDapic: Date | null }[]) {
+    saleFindMany.mockImplementation(({ select }: { select?: Record<string, boolean> }) => {
+      if (select && "dataModificacaoDapic" in select) return Promise.resolve(cacheRows);
+      return Promise.resolve([]); // lookup de "vendedor antigo" — sem histórico, não é o foco destes testes
+    });
+  }
+
+  function clientFixture(faturas: ReturnType<typeof faturaFixture>[], produtosPorFaturaId: Map<number, ReturnType<typeof produtoVendaFixture>[]>) {
+    return {
+      label: "cd-atacado",
+      fetchFaturas: vi.fn().mockResolvedValue(faturas),
+      fetchFaturasModificadas: vi.fn().mockResolvedValue([]),
+      fetchFaturaProdutos: vi.fn((id: number) => Promise.resolve(produtosPorFaturaId.get(id) ?? [])),
+      fetchFaturaDetalhe: vi.fn().mockResolvedValue(null),
+    } as unknown as DapicClient;
+  }
+
+  it("fatura nunca vista antes (cache vazio) -> busca produtos/detalhe normalmente, não pula", async () => {
+    const client = clientFixture([faturaFixture(101, "2026-12-14T09:00:00")], new Map([[101, [produtoVendaFixture(1)]]]));
+    // saleFindMany/giftFindMany já voltam [] por padrão (beforeEach) — cache miss
+
+    const { syncFaturas } = await import("../sync-runner");
+    const resultado = await syncFaturas(client, "store-cd", null, 1, new Map());
+
+    expect(client.fetchFaturaProdutos).toHaveBeenCalledWith(101);
+    expect(client.fetchFaturaDetalhe).toHaveBeenCalledWith(101);
+    expect(resultado.vendas).toBe(1);
+  });
+
+  it("fatura vista antes com dataModificacaoDapic IGUAL ao da listagem atual -> pula (não busca produtos/detalhe), não reescreve nada", async () => {
+    const dataIgual = new Date("2026-12-14T09:00:00-03:00");
+    const client = clientFixture([faturaFixture(102, "2026-12-14T09:00:00")], new Map([[102, [produtoVendaFixture(1)]]]));
+    mockSaleCache([{ dapicVendaId: 102, dataModificacaoDapic: dataIgual }]);
+
+    const { syncFaturas } = await import("../sync-runner");
+    const resultado = await syncFaturas(client, "store-cd", null, 1, new Map());
+
+    expect(client.fetchFaturaProdutos).not.toHaveBeenCalled();
+    expect(client.fetchFaturaDetalhe).not.toHaveBeenCalled();
+    expect(resultado.vendas).toBe(0); // nada novo processado — o que já está no banco continua intacto
+    expect(executeRaw).not.toHaveBeenCalled(); // upsertSalesComVendedorAtualizavel/Gifts nem chegam a rodar (saleData/giftData vazios)
+  });
+
+  it("fatura vista antes com dataModificacaoDapic DIFERENTE (mudou de verdade) -> busca de novo, não pula", async () => {
+    const dataAntiga = new Date("2026-12-10T09:00:00-03:00");
+    const client = clientFixture([faturaFixture(103, "2026-12-14T09:00:00")], new Map([[103, [produtoVendaFixture(1)]]]));
+    mockSaleCache([{ dapicVendaId: 103, dataModificacaoDapic: dataAntiga }]);
+
+    const { syncFaturas } = await import("../sync-runner");
+    const resultado = await syncFaturas(client, "store-cd", null, 1, new Map());
+
+    expect(client.fetchFaturaProdutos).toHaveBeenCalledWith(103);
+    expect(resultado.vendas).toBe(1);
+  });
+
+  it("dataModificacaoDapic já gravado é null (Fase 0 nunca recebeu essa data pra essa fatura) -> sempre busca de novo, nunca assume 'inalterado' por omissão", async () => {
+    const client = clientFixture([faturaFixture(104, "2026-12-14T09:00:00")], new Map([[104, [produtoVendaFixture(1)]]]));
+    mockSaleCache([{ dapicVendaId: 104, dataModificacaoDapic: null }]);
+
+    const { syncFaturas } = await import("../sync-runner");
+    const resultado = await syncFaturas(client, "store-cd", null, 1, new Map());
+
+    expect(client.fetchFaturaProdutos).toHaveBeenCalledWith(104);
+    expect(resultado.vendas).toBe(1);
+  });
+
+  it("DataModificacao da listagem ATUAL vem ausente/inválida -> sempre busca de novo, mesmo com cache preenchido", async () => {
+    const dataGravada = new Date("2026-12-14T09:00:00-03:00");
+    // Listagem atual sem DataModificacao -> parseDataModificacaoDapicSegura retorna null ("não sei", nunca "igual")
+    const client = clientFixture([faturaFixture(105, null)], new Map([[105, [produtoVendaFixture(1)]]]));
+    mockSaleCache([{ dapicVendaId: 105, dataModificacaoDapic: dataGravada }]);
+
+    const { syncFaturas } = await import("../sync-runner");
+    const resultado = await syncFaturas(client, "store-cd", null, 1, new Map());
+
+    expect(client.fetchFaturaProdutos).toHaveBeenCalledWith(105);
+    expect(resultado.vendas).toBe(1);
+  });
+
+  it("lote misto (1 pulada via cache + 1 buscada de novo) -> cada fatura tratada corretamente, sem misturar dado de uma com a outra", async () => {
+    const dataIgual = new Date("2026-12-14T09:00:00-03:00");
+    const client = clientFixture(
+      [faturaFixture(106, "2026-12-14T09:00:00"), faturaFixture(107, "2026-12-14T09:00:00")],
+      new Map([
+        [106, [produtoVendaFixture(1)]], // vai ser pulada — não deveria nem ter esse map consultado
+        [107, [produtoVendaFixture(2)]], // vai ser buscada de novo
+      ])
+    );
+    mockSaleCache([
+      { dapicVendaId: 106, dataModificacaoDapic: dataIgual }, // igual -> pula
+      { dapicVendaId: 107, dataModificacaoDapic: new Date("2026-12-01T00:00:00-03:00") }, // diferente -> busca
+    ]);
+
+    const { syncFaturas } = await import("../sync-runner");
+    const resultado = await syncFaturas(client, "store-cd", null, 1, new Map());
+
+    expect(client.fetchFaturaProdutos).not.toHaveBeenCalledWith(106);
+    expect(client.fetchFaturaProdutos).toHaveBeenCalledWith(107);
+    expect(client.fetchFaturaProdutos).toHaveBeenCalledTimes(1);
+    expect(resultado.vendas).toBe(1); // só a 107 (nova) entra no lote processado desta rodada
+  });
+
+  it("fatura mista (venda + brinde) com dataModificacaoDapic igual em Sale E Gift -> pula também (considera as duas fontes)", async () => {
+    const dataIgual = new Date("2026-12-14T09:00:00-03:00");
+    const client = clientFixture(
+      [faturaFixture(108, "2026-12-14T09:00:00")],
+      new Map([[108, [produtoVendaFixture(1), produtoBrindeFixture(2)]]])
+    );
+    saleFindMany.mockImplementation(({ select }: { select?: Record<string, boolean> }) =>
+      select && "dataModificacaoDapic" in select ? Promise.resolve([{ dapicVendaId: 108, dataModificacaoDapic: dataIgual }]) : Promise.resolve([])
+    );
+    giftFindMany.mockResolvedValue([{ dapicVendaId: 108, dataModificacaoDapic: dataIgual }]);
+
+    const { syncFaturas } = await import("../sync-runner");
+    const resultado = await syncFaturas(client, "store-cd", null, 1, new Map());
+
+    expect(client.fetchFaturaProdutos).not.toHaveBeenCalled();
+    expect(resultado.vendas).toBe(0);
+    expect(resultado.brindes).toBe(0);
+  });
+
+  it("Sale e Gift discordam sobre dataModificacaoDapic da mesma fatura (ambíguo, não deveria acontecer mas dado real já surpreendeu) -> nunca pula, busca de novo por segurança", async () => {
+    const client = clientFixture([faturaFixture(109, "2026-12-14T09:00:00")], new Map([[109, [produtoVendaFixture(1), produtoBrindeFixture(2)]]]));
+    saleFindMany.mockImplementation(({ select }: { select?: Record<string, boolean> }) =>
+      select && "dataModificacaoDapic" in select
+        ? Promise.resolve([{ dapicVendaId: 109, dataModificacaoDapic: new Date("2026-12-14T09:00:00-03:00") }])
+        : Promise.resolve([])
+    );
+    giftFindMany.mockResolvedValue([{ dapicVendaId: 109, dataModificacaoDapic: new Date("2026-12-01T00:00:00-03:00") }]); // diferente -> ambíguo
+
+    const { syncFaturas } = await import("../sync-runner");
+    const resultado = await syncFaturas(client, "store-cd", null, 1, new Map());
+
+    expect(client.fetchFaturaProdutos).toHaveBeenCalledWith(109);
+    expect(resultado.vendas).toBe(1);
+  });
+
+  it("fatura pulada via cache nesta rodada: reconciliarCancelamentosFaturas (função independente) continua detectando cancelamento normalmente", async () => {
+    // syncFaturas e reconciliarCancelamentosFaturas são funções desacopladas — cada uma chama
+    // fetchFaturasModificadas/fetchFaturaProdutos por conta própria, nenhuma depende do cache
+    // interno da outra. Prova disso: pular uma fatura em syncFaturas não afeta o fluxo separado
+    // de cancelamento, que nem usa dataModificacaoDapic.
+    const dataIgual = new Date("2026-12-14T09:00:00-03:00");
+    const syncClient = clientFixture([faturaFixture(110, "2026-12-14T09:00:00")], new Map([[110, [produtoVendaFixture(1)]]]));
+    mockSaleCache([{ dapicVendaId: 110, dataModificacaoDapic: dataIgual }]);
+    const { syncFaturas, reconciliarCancelamentosFaturas } = await import("../sync-runner");
+    await syncFaturas(syncClient, "store-cd", null, 1, new Map());
+    expect(syncClient.fetchFaturaProdutos).not.toHaveBeenCalled(); // confirma que foi pulada
+
+    const faturaCancelada = { ...faturaFixture(110, "2026-12-15T09:00:00"), Status: "Cancelado" };
+    const cancelClient = {
+      label: "cd-atacado",
+      fetchFaturasModificadas: vi.fn().mockResolvedValue([faturaCancelada]),
+      fetchFaturaProdutos: vi.fn((id: number) => Promise.resolve([produtoVendaFixture(id)])),
+    } as unknown as DapicClient;
+    saleUpdateMany.mockResolvedValue({ count: 1 });
+
+    const resultado = await reconciliarCancelamentosFaturas(cancelClient, "store-cd", null);
+    expect(resultado.saleUpdates).toBe(1);
+  });
+});
+
 // Achado real (2026-11-24, pedido do Rodrigo: "não quero que matéria prima tenha no radar"):
 // /armazenadores/produtos mistura produto acabado com insumo de produção (ilhós, zíper, tecido,
 // embalagem) — insumo sempre vem com Grupo null, produto acabado sempre tem Grupo. syncEstoque
