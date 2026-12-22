@@ -101,6 +101,48 @@ describe("alertarSeRecuperandoDeGapCritico", () => {
       expect.objectContaining({ where: { id: "alerta-gap-critico" } })
     );
   });
+
+  // Incidente real (2026-12-16 a 2026-12-22, 6 dias): o alerta disparou e chegou (confirmado pelo
+  // Rodrigo), mas o texto idêntico na 1ª hora e no 6º dia foi fácil de ler como "a mesma falha de
+  // sempre" e adiar. Acima de 24h o tom muda (CRÍTICO, deixa claro que não é transitório).
+  it("gap acima de 24h -> mensagem escalada (CRÍTICO), não o texto genérico de rotina", async () => {
+    const agora = new Date("2026-12-22T12:00:00-03:00");
+    syncLogFindFirst.mockResolvedValue({ startedAt: new Date("2026-12-16T19:10:00-03:00") }); // ~137h atrás
+    const { alertarSeRecuperandoDeGapCritico } = await import("../sync-runner");
+    await alertarSeRecuperandoDeGapCritico(agora);
+    expect(sendTelegramMessageMock).toHaveBeenCalledTimes(1);
+    const [mensagem] = sendTelegramMessageMock.mock.calls[0];
+    expect(mensagem).toContain("CRÍTICO");
+    expect(mensagem).toContain("5.7 dias"); // >=48h formata em dias, não "137.0h"
+  });
+
+  it("gap grave (>24h) já alertado há 90min -> ainda dentro da janela de 6h, não repete", async () => {
+    const agora = new Date("2026-12-22T12:00:00-03:00");
+    syncLogFindFirst.mockResolvedValue({ startedAt: new Date("2026-12-16T19:10:00-03:00") });
+    syncLockFindUnique.mockResolvedValue({ id: "alerta-gap-critico", startedAt: new Date("2026-12-22T10:30:00-03:00") }); // há 90min
+    const { alertarSeRecuperandoDeGapCritico } = await import("../sync-runner");
+    await alertarSeRecuperandoDeGapCritico(agora);
+    expect(sendTelegramMessageMock).not.toHaveBeenCalled();
+  });
+
+  it("gap grave (>24h) já alertado há mais de 6h -> repete (não deixa o dono esquecer durante dias)", async () => {
+    const agora = new Date("2026-12-22T12:00:00-03:00");
+    syncLogFindFirst.mockResolvedValue({ startedAt: new Date("2026-12-16T19:10:00-03:00") });
+    syncLockFindUnique.mockResolvedValue({ id: "alerta-gap-critico", startedAt: new Date("2026-12-22T05:00:00-03:00") }); // há 7h
+    const { alertarSeRecuperandoDeGapCritico } = await import("../sync-runner");
+    await alertarSeRecuperandoDeGapCritico(agora);
+    expect(sendTelegramMessageMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("exatamente no limiar grave (24h) ainda usa o texto de rotina — só acima de 24h escala", async () => {
+    const agora = new Date("2026-11-20T12:00:00-03:00");
+    syncLogFindFirst.mockResolvedValue({ startedAt: new Date("2026-11-19T12:00:00-03:00") }); // exatamente 24h
+    const { alertarSeRecuperandoDeGapCritico } = await import("../sync-runner");
+    await alertarSeRecuperandoDeGapCritico(agora);
+    expect(sendTelegramMessageMock).toHaveBeenCalledTimes(1);
+    const [mensagem] = sendTelegramMessageMock.mock.calls[0];
+    expect(mensagem).not.toContain("CRÍTICO");
+  });
 });
 
 // Falha explícita (SyncLog.status="FAILED") hoje só aparecia no badge "falhasConsecutivas" da UI

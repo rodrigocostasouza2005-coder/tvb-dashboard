@@ -2089,6 +2089,22 @@ export async function runCancelamentosRapidos() {
 // registrada) — a sincronização seguinte já tem gap pequeno de novo, não repete o alerta.
 const GAP_ALERTA_CRITICO_HORAS = 10;
 
+// Incidente real (2026-12-16 a 2026-12-22, 6 dias): o alerta disparou certinho (confirmado pelo
+// Rodrigo que recebeu as mensagens), mas o texto genérico ("está há Xh sem sincronização, vale
+// checar os logs") lia igual na 1ª hora e no 6º dia — fácil de confundir com uma falha
+// passageira de sempre e ir adiando. A partir de GAP_ALERTA_GRAVE_HORAS o texto muda de tom
+// (deixa claro que não é transitório, que os retries automáticos não estão se recuperando
+// sozinhos) — não resolve a causa raiz de novo (isso é o rate limit da DAPIC/cron, já tratado
+// noutro commit), só torna impossível confundir "alerta de rotina" com "isso não vai se
+// resolver sozinho, precisa de alguém agir".
+const GAP_ALERTA_GRAVE_HORAS = 24;
+
+// Formata o gap em horas ou dias (>=48h vira "X.X dias" — mais legível que "144.0h" numa
+// mensagem que já está pedindo atenção urgente).
+function formatarGap(gapHoras: number): string {
+  return gapHoras >= 48 ? `${(gapHoras / 24).toFixed(1)} dias` : `${gapHoras.toFixed(1)}h`;
+}
+
 // Dedup de alerta (2026-11-26, pós-incidente real de 15h+ travado): reaproveita a tabela
 // SyncLock (id é string livre, já usada pra "sync"/"recovery"/"cancelamentos") só pra marcar
 // "já alertei sobre isso recentemente" — sem precisar de migration nova. Sem isso,
@@ -2121,12 +2137,18 @@ export async function alertarSeRecuperandoDeGapCritico(agora: Date): Promise<voi
   if (!ultimoSucesso) return; // nunca houve sync bem-sucedida ainda — nada pra comparar
   const gapHoras = (agora.getTime() - ultimoSucesso.startedAt.getTime()) / 3_600_000;
   if (gapHoras <= GAP_ALERTA_CRITICO_HORAS) return;
-  if (await jaAlertouRecentemente("alerta-gap-critico", 60, agora)) return;
+  const grave = gapHoras > GAP_ALERTA_GRAVE_HORAS;
+  // Severo repete a cada 6h (não 1h): no incidente de 6 dias, 1 Telegram por hora por vários dias
+  // seguidos é ruído que convida a ignorar/silenciar a conversa — menos mensagens, cada uma mais
+  // grave e espaçada, tem mais chance de ser notada de verdade (inclusive em período de férias).
+  const janelaDedupMin = grave ? 360 : 60;
+  if (await jaAlertouRecentemente("alerta-gap-critico", janelaDedupMin, agora)) return;
   const desdeStr = ultimoSucesso.startedAt.toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo" });
-  await sendTelegramMessage(
-    `🚨 O Dashboard TVB está há ${gapHoras.toFixed(1)}h sem nenhuma sincronização bem-sucedida (última: ${desdeStr}). Se isso persistir, pode ser o sync travando — vale checar os logs da Vercel.`,
-    { adminOnly: true }
-  ).catch(() => {});
+  const gapStr = formatarGap(gapHoras);
+  const texto = grave
+    ? `🚨🚨 CRÍTICO — Dashboard TVB está há ${gapStr} SEM NENHUMA sincronização bem-sucedida (última: ${desdeStr}). Isso já passou do ponto de "pode ser transitório": os retries automáticos não estão se recuperando sozinhos. Precisa de alguém olhar os logs da Vercel/DAPIC manualmente. Este aviso vai se repetir a cada ~6h enquanto continuar assim.`
+    : `🚨 O Dashboard TVB está há ${gapStr} sem nenhuma sincronização bem-sucedida (última: ${desdeStr}). Se isso persistir, pode ser o sync travando — vale checar os logs da Vercel.`;
+  await sendTelegramMessage(texto, { adminOnly: true }).catch(() => {});
   await marcarAlertaEnviado("alerta-gap-critico", agora).catch(() => {});
 }
 
