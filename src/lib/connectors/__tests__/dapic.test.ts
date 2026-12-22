@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 // Resgate da intenção de um teste órfão encontrado em
 // .claude/worktrees/agent-aaa4f84bd99268592 (auditoria de 2026-11-14), que ficou sem commit
@@ -40,7 +40,7 @@ vi.mock("@/lib/prisma", () => ({
   },
 }));
 
-import { DapicClient } from "../dapic";
+import { DapicClient, setDapicDeadline, getDapicDeadline } from "../dapic";
 
 // Resposta de login fake — expires_in bem alto pra não precisar re-logar no meio do teste.
 function loginResponse(accessToken = "tok-fake") {
@@ -242,5 +242,76 @@ describe("fetchAllPages — resposta parcial/erro no meio da lista (ex: falha na
       // esperado
     }
     expect(dadosMontados).toBeNull();
+  });
+});
+
+// Incidente real (2026-12-16 a 2026-12-22, 6 dias travado): sob 429 persistente da DAPIC, nada
+// limitava a SOMA de retries (login + fetch) ao orçamento de 800s da função inteira — um kill de
+// runtime timeout da Vercel não roda nenhum finally, então o SyncLock nunca era liberado nem o
+// SyncLog gravado, e o ciclo seguinte repetia o mesmo colapso sem deixar rastro. setDapicDeadline
+// (chamado por runSyncLocked antes de cada doSync) dá um prazo-alvo: se a próxima espera de retry
+// ultrapassaria esse prazo, desiste na hora (lança) em vez de dormir até estourar o orçamento.
+describe("setDapicDeadline — circuit breaker de orçamento de tempo (pós-incidente de 6 dias travado)", () => {
+  afterEach(() => {
+    // Nunca pode vazar um deadline setado num teste pro próximo — mesma guarda que runSyncLocked
+    // aplica em produção (finally) por causa de warm start reaproveitando a mesma instância.
+    setDapicDeadline(null);
+  });
+
+  it("por padrão (nunca setado) o deadline é null — retries de 429 continuam ilimitados, comportamento antigo preservado", async () => {
+    expect(getDapicDeadline()).toBeNull();
+    const fetchMock = fetch as unknown as ReturnType<typeof vi.fn>;
+    fetchMock
+      .mockResolvedValueOnce(loginResponse())
+      .mockResolvedValueOnce(errorResponse(429))
+      .mockResolvedValueOnce(paginatedResponse([], 1, 1));
+
+    const client = new DapicClient("tok", "teste");
+    const resultado = await client.fetchArmazenadores();
+
+    expect(resultado).toEqual([]);
+    expect(fetchMock).toHaveBeenCalledTimes(3); // login + 429 + retry que deu certo
+  }, 10_000); // espera real do backoff (2s) — mesmo padrão dos testes de paginação acima
+
+  it("429 numa chamada de dado cuja espera estouraria o prazo -> desiste na hora (lança), nunca dorme nem tenta de novo", async () => {
+    const fetchMock = fetch as unknown as ReturnType<typeof vi.fn>;
+    fetchMock.mockResolvedValueOnce(loginResponse()).mockResolvedValueOnce(errorResponse(429));
+    setDapicDeadline(Date.now() + 500); // bem menor que o backoff de 2000ms (1000*2^1) do 1º retry
+
+    const client = new DapicClient("tok", "teste");
+    const t0 = Date.now();
+    await expect(client.fetchArmazenadores()).rejects.toThrow(/orçamento de tempo/);
+
+    expect(Date.now() - t0).toBeLessThan(1_000); // não dormiu os 2s do backoff normal
+    expect(fetchMock).toHaveBeenCalledTimes(2); // login + 1 tentativa de dado (sem retry)
+  });
+
+  it("429 no login cuja espera estouraria o prazo -> desiste antes mesmo de tentar buscar dado", async () => {
+    const fetchMock = fetch as unknown as ReturnType<typeof vi.fn>;
+    fetchMock.mockResolvedValueOnce(errorResponse(429));
+    setDapicDeadline(Date.now() + 500); // bem menor que o backoff de 15000ms do 1º retry de login
+
+    const client = new DapicClient("tok", "teste");
+    await expect(client.fetchArmazenadores()).rejects.toThrow(/orçamento de tempo/);
+    expect(fetchMock).toHaveBeenCalledTimes(1); // só o login (que falhou) — nenhuma chamada de dado
+  });
+
+  it("prazo já vencido no passado -> desiste já na 1ª espera, sem esperar nada", async () => {
+    const fetchMock = fetch as unknown as ReturnType<typeof vi.fn>;
+    fetchMock.mockResolvedValueOnce(loginResponse()).mockResolvedValueOnce(errorResponse(429));
+    setDapicDeadline(Date.now() - 1_000);
+
+    const client = new DapicClient("tok", "teste");
+    await expect(client.fetchArmazenadores()).rejects.toThrow(/orçamento de tempo/);
+  });
+
+  it("erro de rede (não 429) cuja espera estouraria o prazo -> também desiste na hora, mesmo mecanismo", async () => {
+    const fetchMock = fetch as unknown as ReturnType<typeof vi.fn>;
+    fetchMock.mockResolvedValueOnce(loginResponse()).mockRejectedValueOnce(new Error("fetch failed"));
+    setDapicDeadline(Date.now() + 500); // backoff do 1º retry de rede é 2000ms (1000*2^1)
+
+    const client = new DapicClient("tok", "teste");
+    await expect(client.fetchArmazenadores()).rejects.toThrow(/orçamento de tempo/);
+    expect(fetchMock).toHaveBeenCalledTimes(2); // login + 1 tentativa de dado (sem retry)
   });
 });

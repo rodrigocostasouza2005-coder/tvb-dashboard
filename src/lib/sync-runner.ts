@@ -3,7 +3,7 @@ import type { NextRequest } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { Prisma } from "@prisma/client";
 import { randomUUID } from "crypto";
-import { createDapicClients, stripReferenciaPrefix, parseDapicDateTime, stableItemIndexes, isGarrafaBrinde, waitMsFromDapicError, sleep, mapWithConcurrency, parseTabelaPrecosLabel, type DapicClient } from "@/lib/connectors/dapic";
+import { createDapicClients, stripReferenciaPrefix, parseDapicDateTime, stableItemIndexes, isGarrafaBrinde, waitMsFromDapicError, sleep, mapWithConcurrency, parseTabelaPrecosLabel, setDapicDeadline, getDapicDeadline, type DapicClient } from "@/lib/connectors/dapic";
 // (import type { Prisma } removido abaixo — já importado acima como valor+tipo)
 import { displayGroupFor, sellsProducts, PRIMARY_STORE_CODE_BY_CLIENT_LABEL, verificarArmazemNovo, carregarArmazensConhecidos } from "@/lib/connectors/armazenadores";
 import { upsertStockSnapshots, upsertStockSnapshotsDiario, type StockSnapshotRow } from "@/lib/connectors/upsert-stock";
@@ -1606,6 +1606,18 @@ async function doSync(options: { apenasLojasFisicas?: boolean } = {}) {
     (async () => {
       const outrosResultados: ResultadoLoja[] = [];
       for (const client of outrasLojasOrdenadas) {
+        // Orçamento de tempo esgotado (ver setDapicDeadline em dapic.ts, setado por
+        // runSyncLocked): não vale a pena começar mais uma loja se já não sobra tempo seguro
+        // antes do kill de runtime da Vercel — melhor parar aqui, com o que já rodou gravado
+        // (upsert direto, não é revertido) e SyncLog/alerta normais rodando em seguida, do que
+        // arriscar o processo inteiro morrer sem escrever nada. A(s) loja(s) que sobrarem pegam
+        // prioridade máxima no próximo cron/self-heal, igual já acontece com as que nem entram
+        // em outrasLojasOrdenadas por causa do cap de posições.
+        const deadline = getDapicDeadline();
+        if (deadline !== null && Date.now() > deadline) {
+          console.warn(`[doSync] orçamento de tempo esgotado antes de ${client.label} — pulando o resto desta posição`);
+          break;
+        }
         const t0 = Date.now();
         const r = await syncOneClient(client);
         console.log(`[doSync] loja ${client.label} levou ${Date.now() - t0}ms`);
@@ -2444,7 +2456,19 @@ async function runSyncLocked(silent: boolean, retryBudgetMs: number, checkDuplic
   do {
     attempt++;
     try {
-      const result = await doSync({ apenasLojasFisicas });
+      // setDapicDeadline (2026-12-22, pós-incidente de 6 dias travado): dá ao conector DAPIC um
+      // prazo-alvo pra desistir de retries de 429/rede ANTES de maxDuration=800s matar a função
+      // sem rodar nenhum finally (lock nunca liberado, SyncLog nunca gravado — ver dapic.ts).
+      // 650s deixa ~150s de folga pro resto de doSync (sincronizarAtribuicoesComVendaReal +
+      // gravação do SyncLog), que não é coberto pelo prazo. Limpo no finally pra não vazar um
+      // prazo já vencido pra uma invocação futura reaproveitando a mesma instância (warm start).
+      setDapicDeadline(Date.now() + 650_000);
+      let result;
+      try {
+        result = await doSync({ apenasLojasFisicas });
+      } finally {
+        setDapicDeadline(null);
+      }
       const agora = new Date().toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo" });
       if (!silent) {
         const tResumo = Date.now();

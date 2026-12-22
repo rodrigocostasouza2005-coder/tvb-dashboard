@@ -88,6 +88,40 @@ export function sleep(ms: number) {
   return new Promise((r) => setTimeout(r, ms));
 }
 
+// Orçamento global de tempo (2026-12-22, pós-incidente real de 6 dias travado): até aqui, sob um
+// 429 severo e persistente da DAPIC, cada retry (login e fetch, ambos abaixo) só olhava pro PRÓPRIO
+// backoff — nada impedia a SOMA de vários retries em várias chamadas de esgotar os 800s de
+// maxDuration da função inteira. Um kill de runtime timeout da Vercel não roda nenhum `finally`:
+// o SyncLock nunca era liberado nem o SyncLog gravado, então o ciclo seguinte repetia o mesmo
+// colapso sem deixar rastro algum (nem um SyncLog FAILED) — só o alerta genérico de "gap crítico"
+// (sync-runner.ts) percebia, e só depois de GAP_ALERTA_CRITICO_HORAS.
+//
+// setDapicDeadline (chamado por runSyncLocked em sync-runner.ts, ANTES de cada doSync) dá um
+// prazo-alvo pra esses retries respeitarem: se a próxima espera ultrapassaria o prazo, desiste na
+// hora (lança erro) em vez de dormir até estourar o orçamento. O erro sobe até syncOneClient (que
+// já sabe converter qualquer falha em "falha de loja" sem derrubar o resto do doSync), então o
+// pior caso vira "essa loja falhou rápido" em vez de "a função inteira travou por 13 minutos e
+// morreu sem escrever nada". Variável de módulo (não parâmetro encadeado por todas as funções) de
+// propósito — mais simples de aplicar nos poucos pontos de retry sem mudar a assinatura de toda a
+// cadeia de chamadas. Resetado pra null em todo fim de sync (inclusive erro) porque funções da
+// Vercel podem ser reaproveitadas entre invocações (warm start) — sem reset, uma sync futura podia
+// herdar um prazo já vencido de uma sync anterior.
+let deadlineAt: number | null = null;
+
+export function setDapicDeadline(at: number | null) {
+  deadlineAt = at;
+}
+
+export function getDapicDeadline(): number | null {
+  return deadlineAt;
+}
+
+// Só vale a pena dormir se o prazo (quando existe) ainda cobrir a espera inteira — senão é melhor
+// desistir agora e deixar a próxima tentativa (próximo cron/self-heal) com orçamento cheio de novo.
+function estourariOPrazo(waitMs: number): boolean {
+  return deadlineAt !== null && Date.now() + waitMs > deadlineAt;
+}
+
 // Limita concorrência de chamadas 1-por-registro (ex: detalhe de venda/fatura) — sem isso, um dia
 // com várias dezenas de vendas dispararia todas as chamadas de uma vez, arriscando 429 em cascata.
 // Volume real medido em 2026-10-01 (janela de 1 dia, todas as lojas): no máximo ~30 vendas/loja,
@@ -180,10 +214,15 @@ export class DapicClient {
     if (response.status === 429 && attempt <= 4) {
       const body = await response.text().catch(() => "");
       const retryAfterHeader = Number(response.headers.get("Retry-After"));
-      const waitMs =
+      const waitMs = Math.min(
         waitMsFromDapicError(body) ??
-        (Number.isFinite(retryAfterHeader) && retryAfterHeader > 0 ? retryAfterHeader * 1000 : 15_000 * attempt);
-      await sleep(Math.min(waitMs, 90_000));
+          (Number.isFinite(retryAfterHeader) && retryAfterHeader > 0 ? retryAfterHeader * 1000 : 15_000 * attempt),
+        90_000
+      );
+      if (estourariOPrazo(waitMs)) {
+        throw new Error(`DAPIC login (${this.label}) abortado: orçamento de tempo da sync esgotado (429 persistente, próxima espera seria ${Math.round(waitMs / 1000)}s)`);
+      }
+      await sleep(waitMs);
       return this.login(attempt + 1);
     }
 
@@ -259,6 +298,9 @@ export class DapicClient {
         // explicando onde o tempo foi — este retry (erro de rede/timeout) e o de 429 abaixo
         // nunca logavam nada antes. Agora loga pra confirmar com certeza se é isso que está
         // consumindo o orçamento de 300s, em vez de ficar só suspeitando.
+        if (estourariOPrazo(waitMs)) {
+          throw new Error(`DAPIC ${path} (${this.label}) abortado: orçamento de tempo da sync esgotado (erro de rede persistente, próxima espera seria ${Math.round(waitMs / 1000)}s)`);
+        }
         console.warn(`[dapic] ${path} (${this.label}) erro de rede, retry ${attempt}/5 em ${waitMs}ms: ${err instanceof Error ? err.message : String(err)}`);
         await sleep(waitMs);
         return this.fetch<T>(path, params, attempt + 1);
@@ -269,6 +311,9 @@ export class DapicClient {
     if (response.status === 429 && attempt <= 5) {
       const retryAfter = Number(response.headers.get("Retry-After"));
       const waitMs = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 1000 * 2 ** attempt;
+      if (estourariOPrazo(waitMs)) {
+        throw new Error(`DAPIC ${path} (${this.label}) abortado: orçamento de tempo da sync esgotado (429 persistente, próxima espera seria ${Math.round(waitMs / 1000)}s)`);
+      }
       console.warn(`[dapic] ${path} (${this.label}) 429, retry ${attempt}/5 em ${waitMs}ms (Retry-After=${response.headers.get("Retry-After") ?? "ausente"})`);
       await sleep(waitMs);
       return this.fetch<T>(path, params, attempt + 1);
