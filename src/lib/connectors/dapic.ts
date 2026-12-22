@@ -97,15 +97,24 @@ export function sleep(ms: number) {
 // (sync-runner.ts) percebia, e só depois de GAP_ALERTA_CRITICO_HORAS.
 //
 // setDapicDeadline (chamado por runSyncLocked em sync-runner.ts, ANTES de cada doSync) dá um
-// prazo-alvo pra esses retries respeitarem: se a próxima espera ultrapassaria o prazo, desiste na
-// hora (lança erro) em vez de dormir até estourar o orçamento. O erro sobe até syncOneClient (que
-// já sabe converter qualquer falha em "falha de loja" sem derrubar o resto do doSync), então o
-// pior caso vira "essa loja falhou rápido" em vez de "a função inteira travou por 13 minutos e
-// morreu sem escrever nada". Variável de módulo (não parâmetro encadeado por todas as funções) de
-// propósito — mais simples de aplicar nos poucos pontos de retry sem mudar a assinatura de toda a
-// cadeia de chamadas. Resetado pra null em todo fim de sync (inclusive erro) porque funções da
-// Vercel podem ser reaproveitadas entre invocações (warm start) — sem reset, uma sync futura podia
-// herdar um prazo já vencido de uma sync anterior.
+// prazo-alvo: se a próxima espera de retry ultrapassaria o prazo, desiste na hora (lança erro) em
+// vez de dormir até estourar o orçamento. O erro sobe até syncOneClient (que já sabe converter
+// qualquer falha em "falha de loja" sem derrubar o resto do doSync), então o pior caso vira "essa
+// loja falhou rápido" em vez de "a função inteira travou por 13 minutos e morreu sem escrever
+// nada". Variável de módulo (não parâmetro encadeado por todas as funções) de propósito — mais
+// simples de aplicar nos poucos pontos de retry sem mudar a assinatura de toda a cadeia de
+// chamadas. Resetado pra null em todo fim de sync (inclusive erro) porque funções da Vercel podem
+// ser reaproveitadas entre invocações (warm start) — sem reset, uma sync futura podia herdar um
+// prazo já vencido de uma sync anterior.
+//
+// Achado real (2026-12-22, mesmo dia, 1ª versão só nos pontos de retry): não bastou — confirmado
+// em produção que o sync-late ainda bateu nos 800s mesmo com esse breaker ativo. Causa: checar o
+// prazo só na hora de decidir um retry cobre "uma espera isolada estouraria o orçamento", mas
+// syncVendas/syncFaturas fazem DEZENAS de chamadas em sequência (1 por venda/fatura) — cada uma
+// com espera pequena, individualmente "dentro do orçamento" no momento em que é decidida, mas a
+// SOMA de várias dezenas dessas chamadas (com ou sem retry) ainda estourou o prazo real. Por isso
+// login() e fetch() TAMBÉM checam o prazo logo no início, antes de qualquer tentativa (não só
+// antes de uma espera de retry) — cobre o caminho feliz também, não só o de erro.
 let deadlineAt: number | null = null;
 
 export function setDapicDeadline(at: number | null) {
@@ -199,6 +208,16 @@ export class DapicClient {
   // em vez de se recuperar sozinha. Agora respeita o "DataLiberacao" que o DAPIC devolve no corpo
   // do erro 429 (quando vem) — espera até lá em vez de um backoff fixo.
   private async login(attempt = 1): Promise<string> {
+    // Checagem ANTES de tentar, não só antes de dormir num retry (2026-12-22, achado real: o
+    // circuit breaker original só travava uma espera de retry específica que isoladamente
+    // estourasse o prazo — mas syncVendas/syncFaturas fazem DEZENAS de chamadas em sequência, cada
+    // uma com espera pequena/individualmente "dentro do orçamento" no momento em que é decidida,
+    // e a SOMA delas ainda estourou os 800s numa sync real de produção mesmo com o breaker ativo.
+    // Esta checagem cobre o caminho feliz também: se o prazo já passou, nem tenta mais nada, com
+    // ou sem retry envolvido.
+    if (deadlineAt !== null && Date.now() > deadlineAt) {
+      throw new Error(`DAPIC login (${this.label}) abortado: orçamento de tempo da sync já esgotado antes desta tentativa`);
+    }
     if (!EMPRESA) {
       throw new Error("DAPIC_EMPRESA não configurado no .env.local.");
     }
@@ -277,7 +296,21 @@ export class DapicClient {
     params?: Record<string, string | number | undefined>,
     attempt = 1
   ): Promise<T> {
+    // Mesma checagem de login() acima, pelo mesmo motivo: syncVendas/syncFaturas chamam .fetch()
+    // dezenas de vezes em sequência (1 por venda/fatura via mapWithConcurrency) — sem isso, uma
+    // sequência de chamadas que nunca precisam de retry (ou cujas esperas individuais sempre
+    // "cabem" no momento em que são checadas) continua rodando até o orçamento REAL estourar,
+    // mesmo com o prazo já vencido há tempo.
+    if (deadlineAt !== null && Date.now() > deadlineAt) {
+      throw new Error(`DAPIC ${path} (${this.label}) abortado: orçamento de tempo da sync já esgotado antes desta chamada`);
+    }
     const accessToken = await this.getAccessToken();
+    // Repete a checagem: getAccessToken() pode ter disparado um login de verdade (JSON mais rede),
+    // tempo suficiente pro prazo vencer DURANTE essa espera — sem isso, a chamada de dado real
+    // ainda saía mesmo com o prazo já estourado nesse intervalo.
+    if (deadlineAt !== null && Date.now() > deadlineAt) {
+      throw new Error(`DAPIC ${path} (${this.label}) abortado: orçamento de tempo da sync esgotou durante o login`);
+    }
 
     const url = new URL(`${BASE_URL}${path}`);
     for (const [key, value] of Object.entries(params ?? {})) {

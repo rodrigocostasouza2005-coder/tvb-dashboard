@@ -314,4 +314,34 @@ describe("setDapicDeadline — circuit breaker de orçamento de tempo (pós-inci
     await expect(client.fetchArmazenadores()).rejects.toThrow(/orçamento de tempo/);
     expect(fetchMock).toHaveBeenCalledTimes(2); // login + 1 tentativa de dado (sem retry)
   });
+
+  // Achado real em produção (2026-12-22, mesmo dia da 1ª versão do breaker): sync-late ainda
+  // bateu nos 800s mesmo com o breaker acima ativo — syncVendas/syncFaturas fazem dezenas de
+  // chamadas em sequência (1 por venda/fatura) cujas esperas individuais nunca eram grandes o
+  // bastante pra disparar o breaker (sempre "cabiam" no momento em que eram checadas), mas a SOMA
+  // delas estourou o orçamento real. login() e fetch() passaram a checar o prazo logo no início,
+  // antes de QUALQUER tentativa — cobre o caminho feliz (sem 429/erro nenhum envolvido), não só
+  // o de retry.
+  it("prazo já vencido antes mesmo do login -> rejeita sem fazer nenhuma chamada de rede", async () => {
+    const fetchMock = fetch as unknown as ReturnType<typeof vi.fn>;
+    setDapicDeadline(Date.now() - 1_000);
+
+    const client = new DapicClient("tok", "teste");
+    await expect(client.fetchArmazenadores()).rejects.toThrow(/orçamento de tempo/);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("prazo vence DEPOIS do login (sem nenhum 429/erro envolvido) -> aborta antes da chamada de dado, não espera o orçamento real estourar sozinho", async () => {
+    const fetchMock = fetch as unknown as ReturnType<typeof vi.fn>;
+    fetchMock.mockImplementationOnce(() => {
+      // Simula o prazo vencendo enquanto o login estava em voo (ex: dezenas de chamadas
+      // anteriores, nenhuma com retry, já consumiram o orçamento inteiro).
+      setDapicDeadline(Date.now() - 1);
+      return Promise.resolve(loginResponse());
+    });
+
+    const client = new DapicClient("tok", "teste");
+    await expect(client.fetchArmazenadores()).rejects.toThrow(/orçamento de tempo/);
+    expect(fetchMock).toHaveBeenCalledTimes(1); // só o login — nunca chega a tentar a página de dado
+  });
 });
